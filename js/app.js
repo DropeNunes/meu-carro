@@ -1,4 +1,4 @@
-import { PLAN, SPECS, FUELS, EXPENSE_CATS, FUEL_REFERENCE } from './plan.js';
+import { PLAN, SPECS, FUELS, EXPENSE_CATS, FUEL_REFERENCE, FIXED_CATS, WASH_CAT } from './plan.js';
 import * as L from './logic.js';
 import * as db from './db.js';
 
@@ -16,13 +16,14 @@ const ICONS = {
   close: icon('<path d="M6 6l12 12M18 6L6 18"/>'),
 };
 const TABS = [['home', 'Início'], ['plan', 'Plano'], ['history', 'Serviços'], ['fuel', 'Consumo'], ['money', 'Custos']];
-const LEVEL = { overdue: 'Vencido', unknown: 'Verificar', soon: 'Próximo', ok: 'Em dia' };
+const LEVEL = { overdue: 'Vencido', grace: 'Na tolerância', unknown: 'Verificar', soon: 'Próximo', ok: 'Em dia' };
 const badge = (level) => `<span class="badge ${level}">${LEVEL[level]}</span>`;
 
 let D = null;
 let route = 'home';
 let moneyYear = Number(L.todayISO().slice(0, 4));
 let lastPopup = 0;
+const calc = { etanol: null, gasolina: null };
 
 async function refresh() {
   D = await db.loadAll();
@@ -66,6 +67,7 @@ function homeView() {
   const rate = L.kmPerDay(D);
   const all = L.evaluateAll(D);
   const pending = all.filter((e) => e.level !== 'ok');
+  const bills = L.billAlerts(D);
   const next = L.nextRevision(D);
   const year = Number(L.todayISO().slice(0, 4));
   const summary = L.yearSummary(D, year);
@@ -76,7 +78,8 @@ function homeView() {
   </div>
   <section class="card odo">
     <div><span class="small muted">Quilometragem</span><strong>${L.fmtKm(odo)}</strong>
-    ${rate ? `<span class="small muted">Cerca de ${L.fmtNum(rate * 30, 0)} km por mês</span>` : ''}</div>
+    ${rate ? `<span class="small muted">Cerca de ${L.fmtNum(rate * 30, 0)} km por mês</span>` : ''}
+    <button class="link" data-act="odoList" style="display:block;margin-top:6px">Ver leituras</button></div>
     <button class="btn primary" data-act="km">Atualizar</button>
   </section>
   <div class="btn-row">
@@ -84,7 +87,7 @@ function homeView() {
     <button class="btn" data-act="serviceForm">Registrar serviço</button>
   </div>
   <h2>Atenção</h2>
-  ${pending.length ? `<div class="list">${pending.map(itemRow).join('')}</div>` : '<div class="card muted">Nada pendente. Está tudo em dia.</div>'}
+  ${pending.length + bills.length ? `<div class="list">${bills.map(billRow).join('')}${pending.map(itemRow).join('')}</div>` : '<div class="card muted">Nada pendente. Está tudo em dia.</div>'}
   <h2>Próxima revisão</h2>
   <button class="card block-card" data-act="nextRev" style="width:100%;text-align:left;font:inherit;color:inherit;cursor:pointer">
     <div class="row-between"><h3>${next.n}ª revisão</h3><span class="muted small">${next.items.length} itens</span></div>
@@ -92,7 +95,7 @@ function homeView() {
   </button>
   <h2>${year}</h2>
   <div class="stats">
-    <div class="stat"><span>Total gasto</span><strong>${L.fmtBRL(summary.total)}</strong></div>
+    <div class="stat"><span>Total gasto</span><strong>${L.fmtBRL(summary.total)}</strong>${summary.planned ? `<span>+ ${L.fmtBRL(summary.planned)} a pagar</span>` : ''}</div>
     <div class="stat"><span>Custo por km</span><strong>${summary.costKm == null ? '—' : L.fmtBRL(summary.costKm)}</strong></div>
   </div>`;
 }
@@ -101,6 +104,13 @@ function itemRow(e) {
   return `<button class="li" data-act="item" data-id="${esc(e.item.id)}">
     <div><div class="title">${esc(e.item.name)}</div><div class="meta">${esc(e.text)}</div></div>
     ${badge(e.level)}
+  </button>`;
+}
+
+function billRow(b) {
+  return `<button class="li" data-act="expenseForm" data-id="${esc(b.expense.id)}">
+    <div><div class="title">${esc(b.expense.category)}${b.expense.note ? ` · ${esc(b.expense.note)}` : ''}</div><div class="meta">${esc(b.text)}</div></div>
+    ${badge(b.level)}
   </button>`;
 }
 
@@ -123,16 +133,20 @@ function planView() {
 function historyView() {
   const list = [...D.services].sort((a, b) => b.date.localeCompare(a.date) || b.km - a.km);
   const base = D.settings.lastRev;
+  const washes = D.services.filter(L.looksLikeWash);
+  const baseRegistered = D.services.some((s) => s.revision === base.n);
   const row = (s) => `<button class="li" data-act="serviceForm" data-id="${s.id}">
     <div><div class="title">${esc(serviceTitle(s))}</div><div class="meta">${L.fmtDate(s.date)} · ${L.fmtKm(s.km)}${s.shop ? ` · ${esc(s.shop)}` : ''}</div></div>
     <span class="value">${s.cost ? L.fmtBRL(s.cost) : ''}</span></button>`;
   return `
   <div class="head"><div><h1>Serviços</h1><p class="sub">Histórico de manutenção do carro.</p></div></div>
   <button class="btn primary block" data-act="serviceForm">Registrar serviço</button>
+  ${washes.length ? `<div class="banner" style="margin-top:12px">${washes.length === 1 ? 'Há 1 lavagem registrada' : `Há ${washes.length} lavagens registradas`} como serviço de manutenção. Em Custos elas ficam numa categoria própria e não entram no gasto com manutenção.
+    <button class="btn block" data-act="moveWashes">Mover para Lavagens</button></div>` : ''}
   <h2>Histórico</h2>
   <div class="list">
     ${list.map(row).join('')}
-    <div class="li"><div><div class="title">${base.n}ª revisão</div><div class="meta">${L.fmtDate(base.date)} · ${L.fmtKm(base.km)} · informada no cadastro</div></div></div>
+    ${baseRegistered ? '' : `<div class="li"><div><div class="title">${base.n}ª revisão</div><div class="meta">${L.fmtDate(base.date)} · ${L.fmtKm(base.km)} · informada no cadastro</div></div></div>`}
   </div>`;
 }
 
@@ -162,8 +176,45 @@ function fuelView() {
   <h2>Média por combustível</h2>
   <div class="stats">${cards}</div>
   <p class="note">Referência da ficha técnica do Inmetro. Em trajetos muito curtos, é normal ficar abaixo dela.</p>
+  ${calcCard()}
   <h2>Abastecimentos</h2>
   <div class="list">${list.length ? list.map(row).join('') : '<div class="empty">Nenhum abastecimento registrado.</div>'}</div>`;
+}
+
+/* ---------- Calculadora etanol x gasolina ---------- */
+
+function calcCard() {
+  const last = L.lastPrices(D.fuels);
+  const val = (k) => calc[k] ?? (last[k] ? L.fmtNum(last[k], 2) : '');
+  return `
+  <h2>Etanol ou gasolina?</h2>
+  <div class="card calc">
+    <div class="two">
+      <label class="f">Etanol (R$/L)<input data-calc="etanol" inputmode="decimal" value="${esc(val('etanol'))}" placeholder="0,00"></label>
+      <label class="f">Gasolina (R$/L)<input data-calc="gasolina" inputmode="decimal" value="${esc(val('gasolina'))}" placeholder="0,00"></label>
+    </div>
+    <div id="calc-out">${calcResult()}</div>
+  </div>`;
+}
+
+function calcResult() {
+  const last = L.lastPrices(D.fuels);
+  const price = (k) => (calc[k] != null ? L.parseNum(calc[k]) : last[k] ?? null);
+  const r = L.fuelRatio(D.fuels, FUEL_REFERENCE);
+  const c = L.compareFuels(price('etanol'), price('gasolina'), r);
+  const pct = (x) => `${L.fmtNum(x * 100, 0)}%`;
+  const basis = r.source === 'medido'
+    ? `Sua relação de rendimento: <strong>${pct(r.ratio)}</strong> (etanol ${L.fmtNum(r.etanol)} km/l ÷ gasolina ${L.fmtNum(r.gasolina)} km/l, médias dos últimos ${r.tanks.etanol.tanks} e ${r.tanks.gasolina.tanks} tanques medidos). Ela se ajusta a cada tanque cheio que você registra.`
+    : `Usando a referência do Inmetro na cidade (${pct(r.ratio)}) porque ainda falta medir ${r.missing === 'ambos' ? 'os dois combustíveis' : `pelo menos um tanque de ${r.missing}`}. Quando houver medições dos dois, a conta passa a usar o seu consumo real.`;
+  if (!c) return `<div class="verdict none">Informe os dois preços.</div><p class="note">${basis}</p>`;
+  const head = c.best === 'empate' ? 'Tanto faz: o custo por km é o mesmo.'
+    : `${c.best === 'etanol' ? 'Etanol' : 'Gasolina'} compensa`;
+  return `<div class="verdict ${c.best}">${head}
+      ${c.best === 'empate' ? '' : `<span>Economia de ${L.fmtBRL(c.savePer100)} a cada 100 km</span>`}</div>
+    <div class="kv"><span>Etanol custa</span><span>${pct(c.priceRatio)} da gasolina</span></div>
+    <div class="kv"><span>Etanol vale a pena até</span><span>${L.fmtBRL(c.breakEvenE)} por litro</span></div>
+    <div class="kv"><span>Custo por km</span><span>E ${L.fmtBRL(c.costE)} · G ${L.fmtBRL(c.costG)}</span></div>
+    <p class="note" style="margin-top:8px">${basis}</p>`;
 }
 
 function moneyView() {
@@ -172,14 +223,16 @@ function moneyView() {
   const y = L.yearSummary(D, moneyYear);
   const list = D.expenses.filter((e) => e.date.startsWith(String(moneyYear))).sort((a, b) => b.date.localeCompare(a.date));
   const row = (e) => `<button class="li" data-act="expenseForm" data-id="${e.id}">
-    <div><div class="title">${esc(e.category)}</div><div class="meta">${L.fmtDate(e.date)}${e.note ? ` · ${esc(e.note)}` : ''}</div></div>
-    <span class="value">${L.fmtBRL(e.value)}</span></button>`;
+    <div><div class="title">${esc(e.category)}</div><div class="meta">${L.isPlanned(e) ? 'Vence em ' : ''}${L.fmtDate(e.date)}${e.note ? ` · ${esc(e.note)}` : ''}</div></div>
+    ${L.isPlanned(e) ? `<span style="text-align:right"><span class="value">${L.fmtBRL(e.value)}</span><br><span class="badge soon">A pagar</span></span>` : `<span class="value">${L.fmtBRL(e.value)}</span>`}</button>`;
   return `
   <div class="head"><div><h1>Custos</h1><p class="sub">Tudo o que o carro custou no ano.</p></div></div>
   <div class="seg">${years.map((v) => `<button class="btn" data-act="year" data-year="${v}" aria-pressed="${v === moneyYear}">${v}</button>`).join('')}</div>
   <div class="stats">
-    <div class="stat"><span>Total</span><strong>${L.fmtBRL(y.total)}</strong></div>
+    <div class="stat"><span>Total pago</span><strong>${L.fmtBRL(y.total)}</strong></div>
     <div class="stat"><span>Custo por km</span><strong>${y.costKm == null ? '—' : L.fmtBRL(y.costKm)}</strong></div>
+    ${y.planned ? `<div class="stat"><span>A pagar</span><strong>${L.fmtBRL(y.planned)}</strong></div>
+    <div class="stat"><span>Total com o previsto</span><strong>${L.fmtBRL(y.projected)}</strong></div>` : ''}
   </div>
   <div class="card">
     <div class="kv"><span>Manutenção</span><span class="num">${L.fmtBRL(y.maintenance)}</span></div>
@@ -187,10 +240,72 @@ function moneyView() {
     ${Object.entries(y.byCat).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<div class="kv"><span>${esc(k)}</span><span class="num">${L.fmtBRL(v)}</span></div>`).join('')}
     <div class="kv"><span>Km rodados no ano</span><span class="num">${y.km ? L.fmtKm(y.km) : '—'}</span></div>
   </div>
+  ${fixedCard()}
+  ${washCard()}
+  ${estimateCard()}
   <button class="btn primary block" data-act="expenseForm">Nova despesa</button>
   <h2>Despesas de ${moneyYear}</h2>
   <div class="list">${list.length ? list.map(row).join('') : '<div class="empty">Nenhuma despesa neste ano.</div>'}</div>
-  <p class="note">Manutenção e combustível entram no total a partir de Serviços e Consumo.</p>`;
+  <p class="note">Manutenção e combustível entram no total a partir de Serviços e Consumo. Valores a pagar não entram no total pago nem no custo por km.</p>`;
+}
+
+function fixedCard() {
+  const years = [moneyYear, moneyYear + 1];
+  const t = L.fixedCostsTable(D, FIXED_CATS, years);
+  const cell = (cat, c, i) => {
+    if (!c.count) {
+      // Sugere o valor do ano anterior ao lançar o previsto.
+      const prev = i > 0 ? t.rows.find((r) => r.cat === cat).cells[i - 1] : null;
+      return `<button class="cell add" data-act="expenseForm" data-category="${esc(cat)}" data-year="${c.year}" ${prev?.last ? `data-from="${esc(prev.last.id)}"` : ''}>+ Lançar</button>`;
+    }
+    const tag = c.planned && c.paid ? 'parte a pagar' : c.planned ? 'a pagar' : 'pago';
+    return `<button class="cell ${c.planned ? 'planned' : ''}" data-act="expenseForm" data-id="${esc(c.last.id)}">${L.fmtBRL(c.total)}<small>${tag}${c.count > 1 ? ` · ${c.count} parcelas` : ''}</small></button>`;
+  };
+  // Só compara os anos quando o segundo já tem tudo o que o primeiro teve.
+  const complete = t.rows.every((r) => !r.cells[0].count || r.cells[1].count);
+  const diff = complete && t.totals[0] && t.totals[1] ? (t.totals[1] - t.totals[0]) / t.totals[0] : null;
+  const missing = t.rows.filter((r) => r.cells[0].count && !r.cells[1].count).map((r) => r.cat);
+  return `
+  <h2>IPVA, licenciamento e seguro</h2>
+  <div class="card">
+    <div class="fixed">
+      <span class="hd">Item</span><span class="hd">${years[0]}</span><span class="hd">${years[1]}</span>
+      ${t.rows.map((r) => `<span class="cat">${esc(r.cat)}</span>${r.cells.map((c, i) => cell(r.cat, c, i)).join('')}`).join('')}
+      <span class="tot">Total</span><span class="tot">${L.fmtBRL(t.totals[0])}</span><span class="tot">${L.fmtBRL(t.totals[1])}</span>
+    </div>
+    ${diff != null ? `<p class="note" style="margin-top:8px">${diff >= 0 ? 'Aumento' : 'Redução'} de ${L.fmtNum(Math.abs(diff) * 100, 1)}% de ${years[0]} para ${years[1]}.</p>`
+      : missing.length && t.totals[1] ? `<p class="note" style="margin-top:8px">Falta lançar ${missing.join(' e ').toLowerCase()} de ${years[1]} para comparar os anos.</p>` : ''}
+    <p class="note" style="margin-top:8px">Toque num valor para editar. Lance como "a pagar" com a data de vencimento e o app avisa 30 dias antes. Seguro parcelado pode ter uma despesa por parcela.</p>
+  </div>`;
+}
+
+function washCard() {
+  const w = L.washSummary(D, moneyYear, WASH_CAT);
+  const since = w.last ? L.diffDays(w.last.date, L.todayISO()) : null;
+  return `
+  <h2>Lavagens</h2>
+  <div class="card">
+    <div class="kv"><span>Em ${moneyYear}</span><span>${w.count ? `${w.count} ${w.count > 1 ? 'lavagens' : 'lavagem'} · ${L.fmtBRL(w.total)}` : 'Nenhuma'}</span></div>
+    ${w.avg ? `<div class="kv"><span>Média por lavagem</span><span>${L.fmtBRL(w.avg)}</span></div>` : ''}
+    <div class="kv"><span>Última</span><span>${w.last ? `${L.fmtDate(w.last.date)}${since > 0 ? ` · há ${since} ${since > 1 ? 'dias' : 'dia'}` : ' · hoje'}` : '—'}</span></div>
+    <button class="btn block" style="margin-top:10px" data-act="expenseForm" data-category="${WASH_CAT}" data-wash="1">Registrar lavagem</button>
+  </div>`;
+}
+
+function estimateCard() {
+  const a = L.annualEstimate(D, FIXED_CATS);
+  const fixedRows = a.fixed.map((f) => `<div class="kv"><span>${esc(f.cat)}${f.year ? ` (${f.year})` : ''}</span><span class="num">${f.value == null ? 'não lançado' : L.fmtBRL(f.value)}</span></div>`).join('');
+  return `
+  <h2>Custo anual estimado</h2>
+  <div class="card">
+    ${fixedRows}
+    <div class="kv"><span>Combustível${a.annualKm ? `<br><small>${L.fmtKm(a.annualKm)} por ano</small>` : ''}</span><span class="num">${a.fuel == null ? 'faltam medições' : L.fmtBRL(a.fuel)}</span></div>
+    <div class="kv"><span>Manutenção (12 meses)</span><span class="num">${L.fmtBRL(a.maintenance)}</span></div>
+    <div class="kv"><span>Outras despesas (12 meses)</span><span class="num">${L.fmtBRL(a.other)}</span></div>
+    <div class="kv"><span><strong style="color:var(--ink)">Total por ano</strong></span><span class="num"><strong>${L.fmtBRL(a.total)}</strong></span></div>
+    <div class="kv"><span>Por mês</span><span class="num">${L.fmtBRL(a.total / 12)}</span></div>
+    <p class="note" style="margin-top:8px">IPVA, licenciamento e seguro usam o ano mais recente lançado, pago ou previsto. O combustível usa o seu custo por km dos últimos 12 meses multiplicado pela sua média de km. O carro em si (parcela, depreciação) não entra.</p>
+  </div>`;
 }
 
 const VIEWS = { home: homeView, plan: planView, history: historyView, fuel: fuelView, money: moneyView };
@@ -241,23 +356,45 @@ function openForm(title, fields, { submit = 'Salvar', onSubmit, onDelete, onRead
   onReady?.(form);
 }
 
-/** Avisa se a km informada é menor que uma leitura anterior. */
-function kmLooksWrong(km, date) {
-  const prior = L.kmPoints(D).filter((p) => p.date <= date).reduce((m, p) => Math.max(m, p.km), 0);
-  return km < prior && !confirm(`Essa quilometragem é menor que uma leitura anterior (${L.fmtKm(prior)}). Salvar mesmo assim?`);
+/** Confere a km contra as leituras vizinhas. Devolve true se o usuário quiser corrigir. */
+function kmLooksWrong(km, date, excludeId = null) {
+  const c = L.kmCheck(D, km, date, excludeId);
+  if (!c) return false;
+  const ref = `${L.fmtKm(c.ref.km)} em ${L.fmtDate(c.ref.date)}`;
+  const msg = c.kind === 'low' ? `Essa quilometragem é menor que uma leitura anterior (${ref}).`
+    : c.kind === 'high' ? `Essa quilometragem está ${L.fmtKm(km - c.ref.km)} acima da leitura anterior (${ref}). Pode ser erro de digitação.`
+    : `Essa quilometragem é maior que uma leitura posterior (${ref}).`;
+  return !confirm(`${msg} Salvar mesmo assim?`);
 }
 
-function kmForm() {
-  openForm('Atualizar quilometragem', `
-    <label class="f">Quilometragem no painel<input name="km" inputmode="numeric" value="${L.currentKm(D)}" autocomplete="off"></label>
-    <label class="f">Data<input name="date" type="date" value="${L.todayISO()}" max="${L.todayISO()}"></label>`, {
+const SOURCE = { odometer: 'Atualização', fuels: 'Abastecimento', services: 'Serviço', setup: 'Cadastro no app', lastRev: 'Última revisão (cadastro)' };
+const SOURCE_ACT = { odometer: 'km', fuels: 'fuelForm', services: 'serviceForm' };
+
+function odometerPanel() {
+  const pts = [...L.kmPoints(D)].reverse();
+  const odo = L.currentKm(D);
+  openPanel('Leituras de km', `
+    <p class="note" style="margin-bottom:12px">A quilometragem atual é a maior leitura registrada. Se algum valor estiver errado, toque nele para corrigir ou excluir.</p>
+    <div class="list">${pts.map((p) => {
+      const act = SOURCE_ACT[p.source] ?? 'settings';
+      return `<button class="li" data-act="${act}" ${p.id ? `data-id="${esc(p.id)}"` : ''}>
+        <div><div class="title">${L.fmtKm(p.km)}${p.km === odo ? ' <span class="badge ok">atual</span>' : ''}</div><div class="meta">${L.fmtDate(p.date)} · ${SOURCE[p.source]}</div></div></button>`;
+    }).join('')}</div>`);
+}
+
+function kmForm({ id } = {}) {
+  const o = D.odometer.find((x) => x.id === id);
+  openForm(o ? 'Editar leitura' : 'Atualizar quilometragem', `
+    <label class="f">Quilometragem no painel<input name="km" inputmode="numeric" value="${o?.km ?? L.currentKm(D)}" autocomplete="off"></label>
+    <label class="f">Data<input name="date" type="date" value="${o?.date ?? L.todayISO()}" max="${L.todayISO()}"></label>`, {
     onSubmit: async (fd) => {
       const km = L.parseKm(fd.get('km'));
       const date = fd.get('date');
       if (!km || !date) return 'Informe a quilometragem e a data.';
-      if (kmLooksWrong(km, date)) return 'Confira a quilometragem.';
-      await db.put('odometer', { km, date });
+      if (kmLooksWrong(km, date, o?.id)) return 'Confira a quilometragem.';
+      await db.put('odometer', { ...(o ?? {}), km, date });
     },
+    onDelete: o ? () => db.remove('odometer', o.id) : null,
   });
 }
 
@@ -293,7 +430,7 @@ function fuelForm({ id } = {}) {
       if (!date || !km) return 'Informe a data e a quilometragem.';
       if (!liters || liters <= 0 || !total || total <= 0) return 'Informe os litros e o valor pago.';
       if (liters > 55 && !confirm(`${L.fmtNum(liters, 2)} L é mais que os 55 L do tanque. Salvar mesmo assim?`)) return 'Confira os litros.';
-      if (!f && kmLooksWrong(km, date)) return 'Confira a quilometragem.';
+      if (kmLooksWrong(km, date, f?.id)) return 'Confira a quilometragem.';
       await db.put('fuels', { ...(f ?? {}), date, km, liters, total, fuel: fd.get('fuel'), full: form.full.checked });
     },
     onDelete: f ? () => db.remove('fuels', f.id) : null,
@@ -305,23 +442,68 @@ function lastFuel() {
   return last?.fuel ?? 'gasolina';
 }
 
-function expenseForm({ id } = {}) {
+function expenseForm({ id, category, year, from, wash } = {}) {
   const e = D.expenses.find((x) => x.id === id);
+  const src = D.expenses.find((x) => x.id === from);
   const today = L.todayISO();
-  openForm(e ? 'Editar despesa' : 'Nova despesa', `
-    <label class="f">Categoria<select name="category">${EXPENSE_CATS.map((c) => `<option ${e?.category === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+  // Lançamento de um ano futuro já vem como "a pagar", com valor e data do ano anterior.
+  const futureYear = year && Number(year) > Number(today.slice(0, 4));
+  const planned = e ? L.isPlanned(e) : !!futureYear;
+  const cat = e?.category ?? category ?? (wash ? WASH_CAT : EXPENSE_CATS[0]);
+  const date = e?.date ?? (src ? `${year}${src.date.slice(4)}` : year && year !== today.slice(0, 4) ? `${year}-01-31` : today);
+  const value = e?.value ?? src?.value ?? null;
+  const note = e?.note ?? (src ? src.note : '');
+  openForm(e ? 'Editar despesa' : wash ? 'Nova lavagem' : 'Nova despesa', `
+    <label class="f">Categoria<select name="category">${EXPENSE_CATS.map((c) => `<option ${cat === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+    <label class="f">Situação<select name="status">
+      <option value="paid" ${planned ? '' : 'selected'}>Pago</option>
+      <option value="planned" ${planned ? 'selected' : ''}>A pagar (previsto)</option>
+    </select></label>
     <div class="two">
-      <label class="f">Data<input name="date" type="date" value="${e?.date ?? today}"></label>
-      <label class="f">Valor (R$)<input name="value" inputmode="decimal" value="${e ? L.fmtNum(e.value, 2) : ''}" placeholder="0,00"></label>
+      <label class="f"><span id="date-label">${planned ? 'Vencimento' : 'Data'}</span><input name="date" type="date" value="${date}"></label>
+      <label class="f">Valor (R$)<input name="value" inputmode="decimal" value="${value != null ? L.fmtNum(value, 2) : ''}" placeholder="0,00"></label>
     </div>
-    <label class="f">Observação<input name="note" value="${esc(e?.note)}"></label>`, {
+    ${src && !e ? `<p class="note" style="margin:-6px 0 12px">Valor e data copiados de ${src.date.slice(0, 4)}. Ajuste quando sair o valor oficial.</p>` : ''}
+    <label class="f">Observação<input name="note" value="${esc(note)}" placeholder="${cat === 'Seguro' ? 'Ex.: seguradora, parcela 1/4' : cat === WASH_CAT ? 'Ex.: completa, lava-jato' : ''}"></label>
+    ${e && L.isPlanned(e) ? '<button type="button" class="btn block" id="mark-paid" style="margin-bottom:10px">Marcar como pago hoje</button>' : ''}`, {
+    onReady: (form) => {
+      form.status.addEventListener('change', () => {
+        $('#date-label', form).textContent = form.status.value === 'planned' ? 'Vencimento' : 'Data';
+      });
+      $('#mark-paid', form)?.addEventListener('click', () => {
+        form.status.value = 'paid';
+        form.date.value = L.todayISO();
+        $('#date-label', form).textContent = 'Data';
+        form.requestSubmit();
+      });
+    },
     onSubmit: async (fd) => {
-      const value = L.parseNum(fd.get('value'));
-      if (!fd.get('date') || !value || value <= 0) return 'Informe a data e o valor.';
-      await db.put('expenses', { ...(e ?? {}), date: fd.get('date'), value, category: fd.get('category'), note: fd.get('note').trim() });
+      const v = L.parseNum(fd.get('value'));
+      const d = fd.get('date');
+      const status = fd.get('status');
+      if (!d || !v || v <= 0) return 'Informe a data e o valor.';
+      if (status === 'paid' && d > L.todayISO()) return 'Um pagamento feito não pode ter data futura. Se ainda vai pagar, escolha "A pagar".';
+      await db.put('expenses', { ...(e ?? {}), date: d, value: v, category: fd.get('category'), note: fd.get('note').trim(), status });
     },
     onDelete: e ? () => db.remove('expenses', e.id) : null,
   });
+}
+
+/** Move lavagens lançadas como serviço para despesas da categoria Lavagem. */
+async function moveWashes({ id } = {}) {
+  const list = id ? D.services.filter((s) => s.id === id) : D.services.filter(L.looksLikeWash);
+  if (!list.length) return;
+  const total = list.reduce((s, x) => s + (x.cost || 0), 0);
+  if (!confirm(`Mover ${list.length === 1 ? '1 registro' : `${list.length} registros`} (${L.fmtBRL(total)}) de Serviços para a categoria Lavagem em Custos?`)) return;
+  for (const s of list) {
+    const note = [s.title, s.shop, s.notes].filter(Boolean).join(' · ');
+    await db.put('expenses', { date: s.date, value: s.cost || 0, category: WASH_CAT, note, status: 'paid' });
+    await db.remove('services', s.id);
+  }
+  if ($('#sheet').open) $('#sheet').close();
+  route = 'money';
+  await refresh();
+  scrollTo(0, 0);
 }
 
 function serviceForm({ id, item } = {}) {
@@ -343,7 +525,7 @@ function serviceForm({ id, item } = {}) {
     </div>
     <label class="f">Tipo<select name="revision">
       <option value="">Serviço avulso</option>
-      ${Array.from(new Set([next, ...(s?.revision ? [s.revision] : [])])).map((n) => `<option value="${n}" ${s?.revision === n ? 'selected' : ''}>${n}ª revisão</option>`).join('')}
+      ${Array.from(new Set([next, ...(s?.revision ? [s.revision] : []), ...Array.from({ length: next - 1 }, (_, i) => next - 1 - i)])).map((n) => `<option value="${n}" ${s?.revision === n ? 'selected' : ''}>${n}ª revisão${n < next ? ' (anterior)' : ''}</option>`).join('')}
     </select></label>
     <label class="f">Descrição<input name="title" value="${esc(s?.title)}" placeholder="Ex.: Troca de óleo"></label>
     <div class="two">
@@ -353,6 +535,7 @@ function serviceForm({ id, item } = {}) {
     <label class="f">Observações<textarea name="notes">${esc(s?.notes)}</textarea></label>
     <label class="f">Fotos e notas fiscais<input id="photo-input" type="file" accept="image/*" multiple></label>
     <div id="photos" class="photos" style="margin-bottom:14px"></div>
+    ${s && L.looksLikeWash(s) ? `<div class="banner">Isto parece uma lavagem. Em Custos ela fica na categoria Lavagens.<button type="button" class="btn block" data-act="moveWashes" data-id="${esc(s.id)}">Mover para Lavagens</button></div>` : ''}
     <h2 style="margin-top:6px">Itens feitos neste serviço</h2>
     <div class="card" id="item-list">${items.map((i) => `<label class="check"><input type="checkbox" name="item" value="${esc(i.id)}" ${ticked.has(i.id) ? 'checked' : ''}><span>${esc(i.name)}<br><span class="note">${esc(i.kind)}</span></span></label>`).join('')}</div>`, {
     onReady: (form) => {
@@ -388,7 +571,7 @@ function serviceForm({ id, item } = {}) {
       const rawCost = fd.get('cost');
       const cost = rawCost.trim() ? L.parseNum(rawCost) : 0;
       if (cost == null || cost < 0) return 'Confira o custo.';
-      if (!s && kmLooksWrong(km, date)) return 'Confira a quilometragem.';
+      if (kmLooksWrong(km, date, s?.id)) return 'Confira a quilometragem.';
       await db.put('services', { ...(s ?? {}), date, km, revision, title, shop: fd.get('shop').trim(), cost, notes: fd.get('notes').trim(), items: chosen, photos });
     },
     onDelete: s ? () => db.remove('services', s.id) : null,
@@ -488,6 +671,16 @@ function settingsPanel() {
     <label class="f">Veículo<input name="name" value="${esc(s.name)}"></label>
     <label class="f">Placa (opcional)<input name="plate" value="${esc(s.plate)}" autocapitalize="characters"></label>
     <label class="f">Início de uso do carro<input name="startDate" type="date" value="${s.startDate}"><small>Estimado pelas revisões. Se souber a data real, corrija: ela define os prazos por tempo de correias e arrefecimento.</small></label>
+    <h2>Dados do cadastro</h2>
+    <div class="two">
+      <label class="f">Km no cadastro<input name="setupKm" inputmode="numeric" value="${s.setupKm}"></label>
+      <label class="f">Data do cadastro<input name="setupDate" type="date" value="${s.setupDate}" max="${L.todayISO()}"></label>
+    </div>
+    <label class="f">Nº da última revisão antes do app<input name="revN" inputmode="numeric" value="${s.lastRev.n}"></label>
+    <div class="two">
+      <label class="f">Data dessa revisão<input name="revDate" type="date" value="${s.lastRev.date}" max="${L.todayISO()}"></label>
+      <label class="f">Km dessa revisão<input name="revKm" inputmode="numeric" value="${s.lastRev.km}"></label>
+    </div>
     <label class="check"><input type="checkbox" name="severe" ${s.severeOil ? 'checked' : ''}><span><strong>Utilização severa</strong><br><span class="note">Prazo do óleo pela metade: 6.000 km ou 6 meses. Trajetos curtos e repetidos, abaixo de 7-8 km (manual, pág. H-2).</span></span></label>
     <h2>Seus dados</h2>
     <p class="note" style="margin-bottom:10px">Tudo fica só neste iPhone. Salve o backup no iCloud Drive para não perder os dados se o app for removido ou o iOS limpar o armazenamento.${s.lastBackup ? ` Último backup: ${L.fmtDate(s.lastBackup)}.` : ' Nenhum backup feito ainda.'}</p>
@@ -497,7 +690,15 @@ function settingsPanel() {
     onReady: (form) => { $('#restore', form).addEventListener('change', restore); },
     onSubmit: async (fd, form) => {
       if (!fd.get('startDate')) return 'Informe o início de uso do carro.';
-      await db.saveSettings({ ...s, name: fd.get('name').trim() || s.name, plate: fd.get('plate').trim(), startDate: fd.get('startDate'), severeOil: form.severe.checked });
+      const setupKm = L.parseKm(fd.get('setupKm'));
+      const revN = L.parseKm(fd.get('revN'));
+      const revKm = L.parseKm(fd.get('revKm'));
+      if (!setupKm || !fd.get('setupDate') || !revN || revKm == null || !fd.get('revDate')) return 'Preencha os dados do cadastro.';
+      if (revKm > setupKm) return 'A km da última revisão não pode ser maior que a km do cadastro.';
+      await db.saveSettings({
+        ...s, name: fd.get('name').trim() || s.name, plate: fd.get('plate').trim(), startDate: fd.get('startDate'), severeOil: form.severe.checked,
+        setupKm, setupDate: fd.get('setupDate'), lastRev: { n: revN, date: fd.get('revDate'), km: revKm },
+      });
     },
   });
 }
@@ -550,13 +751,14 @@ const POPUP_GAP = 4 * 3600 * 1000;
 function maybePopup() {
   if (!D?.settings || $('#sheet').open || $('#alerts').open) return;
   if (Date.now() - lastPopup < POPUP_GAP) return;
-  const { items, notes } = L.openingAlerts(D);
-  if (!items.length && !notes.length) return;
+  const { items, bills, notes } = L.openingAlerts(D);
+  if (!items.length && !bills.length && !notes.length) return;
   lastPopup = Date.now();
   const d = $('#alerts');
   d.innerHTML = `<h2 id="alerts-title">Atenção ao seu carro</h2>
     <p class="muted small" style="margin-bottom:8px">${L.fmtDate(L.todayISO())} · ${L.fmtKm(L.currentKm(D))}</p>
     ${items.map((e) => `<div class="alert">${badge(e.level)}<div class="title">${esc(e.item.name)}</div><div class="muted small">${esc(e.text)}</div></div>`).join('')}
+    ${bills.map((b) => `<div class="alert">${badge(b.level)}<div class="title">${esc(b.expense.category)}${b.expense.note ? ` · ${esc(b.expense.note)}` : ''}</div><div class="muted small">${esc(b.text)}</div></div>`).join('')}
     ${notes.map((n) => `<div class="alert"><div class="small">${esc(n.text)}</div></div>`).join('')}
     <button class="btn primary block" data-act="closeAlerts">Entendi</button>`;
   d.showModal();
@@ -567,6 +769,8 @@ function maybePopup() {
 const ACTIONS = {
   nav: ({ to }) => { route = to; render(); scrollTo(0, 0); },
   km: kmForm,
+  odoList: odometerPanel,
+  moveWashes,
   fuelForm,
   expenseForm,
   serviceForm,
@@ -583,6 +787,14 @@ const ACTIONS = {
 document.addEventListener('click', (ev) => {
   const el = ev.target.closest('[data-act]');
   if (el) ACTIONS[el.dataset.act]?.({ ...el.dataset });
+});
+
+document.addEventListener('input', (ev) => {
+  const k = ev.target.dataset?.calc;
+  if (!k) return;
+  calc[k] = ev.target.value;
+  const out = $('#calc-out');
+  if (out) out.innerHTML = calcResult();
 });
 
 document.addEventListener('submit', async (ev) => {

@@ -66,6 +66,7 @@ svg.i { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-widt
 .badge.overdue { color: var(--bad); background: var(--bad-bg); }
 .badge.soon { color: var(--warn); background: var(--warn-bg); }
 .badge.ok { color: var(--good); background: var(--good-bg); }
+.badge.grace { color: var(--warn); background: var(--warn-bg); outline: 1px dashed var(--warn); outline-offset: -1px; }
 .badge.unknown { color: var(--info); background: var(--info-bg); }
 
 .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
@@ -76,6 +77,8 @@ svg.i { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-widt
 .kv { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-top: 1px solid var(--line); }
 .kv:first-child { border-top: 0; }
 .kv span:first-child { color: var(--muted); }
+.kv span.num { white-space: nowrap; }
+.kv small { font-size: 13px; }
 .kv span:last-child { text-align: right; font-weight: 500; overflow-wrap: anywhere; min-width: 0; }
 
 #tabs { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; display: flex; background: var(--surface); border-top: 1px solid var(--line); padding-bottom: var(--bottom); }
@@ -118,3 +121,26 @@ input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-
 .popup .alert:first-of-type { border-top: 0; }
 .popup .alert .title { font-weight: 600; margin-top: 5px; }
 .popup .btn { margin-top: 14px; }
+
+/* Custos anuais */
+.fixed { display: grid; grid-template-columns: minmax(0, 1.1fr) 1fr 1fr; align-items: stretch; }
+.fixed > * { padding: 10px 0; border-top: 1px solid var(--line); min-width: 0; }
+.fixed .hd { border-top: 0; padding-top: 0; font-size: 13px; color: var(--muted); font-weight: 600; text-align: right; }
+.fixed .hd:first-child { text-align: left; }
+.fixed .cat { color: var(--muted); font-size: 15px; align-self: center; }
+.fixed .cell { background: none; border-left: 0; border-right: 0; border-bottom: 0; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; font-size: 15px; padding-left: 6px; }
+.fixed .cell small { display: block; font-weight: 500; font-size: 12px; color: var(--muted); }
+.fixed .cell.add { color: var(--accent); }
+.fixed .cell.planned small { color: var(--warn); }
+.fixed .tot { font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
+.fixed .tot:first-of-type { text-align: left; }
+.link { background: none; border: 0; padding: 0; color: var(--accent); font-weight: 600; font-size: 14px; }
+
+/* Calculadora de combustível */
+.calc .two { margin-bottom: 4px; }
+.verdict { border-radius: 12px; padding: 12px 14px; margin: 4px 0 10px; font-weight: 600; }
+.verdict.etanol, .verdict.gasolina { background: var(--good-bg); color: var(--good); }
+.verdict.empate, .verdict.none { background: var(--info-bg); color: var(--info); }
+.verdict span { display: block; font-weight: 500; font-size: 14px; margin-top: 2px; }
+.banner { background: var(--warn-bg); color: var(--warn); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; font-size: 14px; }
+.banner .btn { margin-top: 10px; min-height: 38px; }

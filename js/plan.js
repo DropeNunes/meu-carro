@@ -60,4 +60,7 @@ export const FUEL_REFERENCE = {
 };
 
 export const FUELS = [['gasolina', 'Gasolina'], ['etanol', 'Etanol']];
-export const EXPENSE_CATS = ['IPVA', 'Licenciamento', 'Seguro', 'Multa', 'Lavagem', 'Estacionamento', 'Pedágio', 'Pneus', 'Outros'];
+export const EXPENSE_CATS = ['IPVA', 'Licenciamento', 'Seguro', 'Lavagem', 'Multa', 'Estacionamento', 'Pedágio', 'Pneus', 'Outros'];
+// Custos anuais obrigatórios, com valores pagos e previstos lado a lado.
+export const FIXED_CATS = ['IPVA', 'Licenciamento', 'Seguro'];
+export const WASH_CAT = 'Lavagem';

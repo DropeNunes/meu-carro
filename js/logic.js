@@ -39,11 +39,46 @@ export function parseKm(v) {
 export function kmPoints(D) {
   const pts = [];
   const s = D.settings;
-  if (s) pts.push({ date: s.lastRev.date, km: s.lastRev.km }, { date: s.setupDate, km: s.setupKm });
-  for (const list of [D.odometer, D.services, D.fuels]) {
-    for (const r of list) if (r.km != null && r.date) pts.push({ date: r.date, km: r.km });
+  if (s) {
+    pts.push({ date: s.lastRev.date, km: s.lastRev.km, source: 'lastRev' });
+    pts.push({ date: s.setupDate, km: s.setupKm, source: 'setup' });
+  }
+  for (const [source, list] of [['odometer', D.odometer], ['services', D.services], ['fuels', D.fuels]]) {
+    for (const r of list) if (r.km != null && r.date) pts.push({ date: r.date, km: r.km, source, id: r.id });
   }
   return pts.sort((a, b) => a.date.localeCompare(b.date) || a.km - b.km);
+}
+
+/**
+ * Confere uma km nova contra as leituras vizinhas, ignorando o próprio registro.
+ * Devolve null se estiver coerente, ou { kind: 'low' | 'high', ref } para avisar.
+ */
+export function kmCheck(D, km, date, excludeId = null) {
+  const pts = kmPoints(D).filter((p) => !excludeId || p.id !== excludeId);
+  const before = pts.filter((p) => p.date <= date);
+  const prior = before.reduce((m, p) => (!m || p.km > m.km ? p : m), null);
+  if (prior && km < prior.km) return { kind: 'low', ref: prior };
+  if (prior) {
+    // Mais de 2.000 km acima da leitura anterior, além de 800 km por dia, é quase certamente erro de digitação.
+    const limit = prior.km + 2000 + 800 * Math.max(0, diffDays(prior.date, date));
+    if (km > limit) return { kind: 'high', ref: prior };
+  }
+  const later = pts.filter((p) => p.date > date && p.km < km);
+  if (later.length) return { kind: 'laterLow', ref: later[0] };
+  return null;
+}
+
+/** Km estimada numa data, interpolando entre as leituras vizinhas. */
+export function kmAt(pts, date) {
+  let prev = null;
+  let next = null;
+  for (const p of pts) {
+    if (p.date <= date) { if (!prev || p.km >= prev.km || p.date > prev.date) prev = p; } else { next = p; break; }
+  }
+  if (!prev) return null;
+  if (!next) return prev.km;
+  const span = diffDays(prev.date, next.date);
+  return span > 0 ? prev.km + ((next.km - prev.km) * diffDays(prev.date, date)) / span : prev.km;
 }
 
 export const currentKm = (D) => kmPoints(D).reduce((m, p) => Math.max(m, p.km), 0);
@@ -136,11 +171,10 @@ export function evaluate(item, D, today = todayISO()) {
   const remDays = due.dueDate == null ? null : diffDays(today, due.dueDate);
   const overdue = (remKm != null && remKm < 0) || (remDays != null && remDays < 0);
   const soon = (remKm != null && remKm <= soonKm(km)) || (remDays != null && remDays <= TOLERANCE_DAYS);
-  const level = overdue ? 'overdue' : soon ? 'soon' : 'ok';
-
   const withinTolerance = overdue && !!item.every
     && (remDays == null || remDays >= -TOLERANCE_DAYS)
     && (remKm == null || remKm >= -TOLERANCE_KM);
+  const level = withinTolerance ? 'grace' : overdue ? 'overdue' : soon ? 'soon' : 'ok';
 
   let text;
   if (overdue) {
@@ -149,7 +183,12 @@ export function evaluate(item, D, today = todayISO()) {
     if (remKm != null && remKm < 0) parts.push(`passou ${fmtKm(-remKm)}`);
     text = parts.join(' · ');
     text = text[0].toUpperCase() + text.slice(1);
-    if (withinTolerance) text += ' (dentro da tolerância do manual)';
+    if (withinTolerance) {
+      const lim = [];
+      if (due.dueDate) lim.push(fmtDate(addDays(due.dueDate, TOLERANCE_DAYS)));
+      if (due.dueKm != null) lim.push(fmtKm(due.dueKm + TOLERANCE_KM));
+      text += ` · tolerância até ${lim.join(' ou ')}`;
+    }
   } else {
     const parts = [];
     if (due.dueDate) parts.push(fmtDate(due.dueDate));
@@ -159,7 +198,7 @@ export function evaluate(item, D, today = todayISO()) {
   return { ...base, level, remKm, remDays, withinTolerance, text };
 }
 
-const RANK = { overdue: 0, unknown: 1, soon: 2, ok: 3 };
+const RANK = { overdue: 0, grace: 1, unknown: 2, soon: 3, ok: 4 };
 
 export function evaluateAll(D, today = todayISO()) {
   const weight = (e) => (e.remDays != null ? e.remDays : 1e6) + (e.remKm != null ? e.remKm / 1000 : 0);
@@ -178,6 +217,7 @@ export function predictDateForKm(targetKm, D, today = todayISO()) {
 /** Avisos do popup de abertura. */
 export function openingAlerts(D, today = todayISO()) {
   const items = evaluateAll(D, today).filter((e) => e.level !== 'ok');
+  const bills = billAlerts(D, today);
   const notes = [];
   const reading = lastKmReading(D);
   if (reading) {
@@ -189,7 +229,7 @@ export function openingAlerts(D, today = todayISO()) {
   if (hasRecords && (!lastBackup || diffDays(lastBackup, today) > 30)) {
     notes.push({ key: 'backup', text: lastBackup ? 'Seu último backup tem mais de 30 dias.' : 'Você ainda não fez nenhum backup dos dados.' });
   }
-  return { items, notes };
+  return { items, bills, notes };
 }
 
 /**
@@ -212,7 +252,7 @@ export function fuelSegments(fuels) {
         const types = new Set(burned.map((r) => r.fuel));
         const fuel = types.size === 1 ? start.fuel : 'mistura';
         const price = start.total / start.liters;
-        out.push({ endId: f.id, fuel, dist, liters, kml: dist / liters, costKm: (liters * price) / dist });
+        out.push({ endId: f.id, endDate: f.date, fuel, dist, liters, kml: dist / liters, costKm: (liters * price) / dist });
       }
     }
     startIdx = i;
@@ -231,23 +271,155 @@ export function fuelAverages(fuels) {
   return result;
 }
 
+export const isPlanned = (e) => e.status === 'planned';
+
 export function yearSummary(D, year) {
   const inYear = (r) => r.date.startsWith(String(year));
   const sum = (list) => list.reduce((s, r) => s + (r.total ?? r.cost ?? r.value ?? 0), 0);
   const maintenance = sum(D.services.filter(inYear));
   const fuel = sum(D.fuels.filter(inYear));
   const expenses = D.expenses.filter(inYear);
-  const other = sum(expenses);
+  const paid = expenses.filter((e) => !isPlanned(e));
+  const plannedList = expenses.filter(isPlanned);
+  const other = sum(paid);
+  const planned = sum(plannedList);
   const byCat = {};
-  for (const e of expenses) byCat[e.category] = (byCat[e.category] || 0) + e.value;
-  const pts = kmPoints(D).filter(inYear);
-  const km = pts.length > 1 ? Math.max(...pts.map((p) => p.km)) - Math.min(...pts.map((p) => p.km)) : 0;
+  for (const e of paid) byCat[e.category] = (byCat[e.category] || 0) + e.value;
+
+  // Km do ano: da km estimada em 1º de janeiro até a última leitura do ano (ou 31/12).
+  const pts = kmPoints(D);
+  const inside = pts.filter(inYear);
+  let km = 0;
+  if (inside.length || pts.some((p) => p.date < `${year}-01-01`)) {
+    const start = kmAt(pts, `${year}-01-01`) ?? (inside.length ? Math.min(...inside.map((p) => p.km)) : null);
+    const end = kmAt(pts, `${year}-12-31`);
+    if (start != null && end != null) km = Math.max(0, Math.round(end - start));
+  }
   const total = maintenance + fuel + other;
-  return { maintenance, fuel, other, total, byCat, km, costKm: km > 0 ? total / km : null };
+  return { maintenance, fuel, other, total, planned, projected: total + planned, byCat, km, costKm: km > 0 ? total / km : null };
 }
 
 export function yearsWithData(D, today = todayISO()) {
   const set = new Set([Number(today.slice(0, 4))]);
   for (const list of [D.services, D.fuels, D.expenses]) for (const r of list) set.add(Number(r.date.slice(0, 4)));
   return [...set].sort((a, b) => b - a);
+}
+
+/* ---------- IPVA, licenciamento e seguro ---------- */
+
+/** Soma por categoria e ano, separando o que foi pago do que está previsto. */
+export function fixedCostsTable(D, cats, years) {
+  const rows = cats.map((cat) => ({
+    cat,
+    cells: years.map((y) => {
+      const list = D.expenses.filter((e) => e.category === cat && e.date.startsWith(String(y)));
+      const paid = list.filter((e) => !isPlanned(e)).reduce((s, e) => s + e.value, 0);
+      const planned = list.filter(isPlanned).reduce((s, e) => s + e.value, 0);
+      return { year: y, paid, planned, total: paid + planned, count: list.length, last: list.sort((a, b) => b.date.localeCompare(a.date))[0] ?? null };
+    }),
+  }));
+  const totals = years.map((y, i) => rows.reduce((s, r) => s + r.cells[i].total, 0));
+  return { rows, totals };
+}
+
+/** Contas previstas vencidas ou vencendo em até 30 dias. */
+export function billAlerts(D, today = todayISO()) {
+  return D.expenses.filter(isPlanned)
+    .map((e) => ({ e, days: diffDays(today, e.date) }))
+    .filter((b) => b.days <= TOLERANCE_DAYS)
+    .sort((a, b) => a.days - b.days)
+    .map(({ e, days }) => ({
+      expense: e,
+      level: days < 0 ? 'overdue' : 'soon',
+      text: `${days < 0 ? 'Venceu' : days === 0 ? 'Vence hoje,' : 'Vence'} em ${fmtDate(e.date)} · ${fmtBRL(e.value)}`,
+    }));
+}
+
+/**
+ * Custo anual estimado: valores fixos mais recentes (pagos ou previstos) e
+ * gastos variáveis no ritmo dos últimos 12 meses.
+ */
+export function annualEstimate(D, fixedCats, today = todayISO()) {
+  const fixed = fixedCats.map((cat) => {
+    const list = D.expenses.filter((e) => e.category === cat);
+    if (!list.length) return { cat, value: null, year: null };
+    const year = Math.max(...list.map((e) => Number(e.date.slice(0, 4))));
+    const value = list.filter((e) => e.date.startsWith(String(year))).reduce((s, e) => s + e.value, 0);
+    return { cat, value, year };
+  });
+  const since = addDays(today, -365);
+  const recent = (r) => r.date > since && r.date <= today;
+  const rate = kmPerDay(D);
+  const annualKm = rate ? rate * 365 : null;
+  const segs = fuelSegments(D.fuels).filter((s) => s.endDate > since);
+  const segDist = segs.reduce((s, x) => s + x.dist, 0);
+  const fuelCostKm = segDist ? segs.reduce((s, x) => s + x.costKm * x.dist, 0) / segDist : null;
+  const fuel = fuelCostKm != null && annualKm ? fuelCostKm * annualKm : null;
+  const maintenance = D.services.filter(recent).reduce((s, r) => s + (r.cost || 0), 0);
+  const other = D.expenses.filter((e) => !isPlanned(e) && !fixedCats.includes(e.category) && recent(e))
+    .reduce((s, e) => s + e.value, 0);
+  const total = fixed.reduce((s, f) => s + (f.value ?? 0), 0) + (fuel ?? 0) + maintenance + other;
+  return { fixed, fuel, fuelCostKm, annualKm, maintenance, other, total };
+}
+
+/* ---------- Etanol ou gasolina ---------- */
+
+/** Média ponderada pela distância dos últimos n tanques medidos de cada combustível. */
+export function recentKml(fuels, n = 6) {
+  const out = {};
+  for (const type of ['gasolina', 'etanol']) {
+    const segs = fuelSegments(fuels).filter((s) => s.fuel === type).slice(-n);
+    if (!segs.length) continue;
+    const dist = segs.reduce((s, x) => s + x.dist, 0);
+    const liters = segs.reduce((s, x) => s + x.liters, 0);
+    out[type] = { kml: dist / liters, tanks: segs.length };
+  }
+  return out;
+}
+
+/**
+ * Relação de rendimento etanol/gasolina. Usa as suas medições quando há tanques
+ * dos dois combustíveis; senão, a referência do Inmetro na cidade.
+ */
+export function fuelRatio(fuels, reference) {
+  const m = recentKml(fuels);
+  if (m.etanol && m.gasolina) {
+    return { source: 'medido', etanol: m.etanol.kml, gasolina: m.gasolina.kml, ratio: m.etanol.kml / m.gasolina.kml, tanks: m };
+  }
+  return {
+    source: 'referencia', missing: !m.etanol && !m.gasolina ? 'ambos' : m.etanol ? 'gasolina' : 'etanol',
+    etanol: reference.etanol.cidade, gasolina: reference.gasolina.cidade,
+    ratio: reference.etanol.cidade / reference.gasolina.cidade, tanks: m,
+  };
+}
+
+export function compareFuels(priceE, priceG, r) {
+  if (!priceE || !priceG) return null;
+  const costE = priceE / r.etanol;
+  const costG = priceG / r.gasolina;
+  return {
+    priceRatio: priceE / priceG,
+    costE, costG,
+    best: costE < costG ? 'etanol' : costE > costG ? 'gasolina' : 'empate',
+    savePer100: Math.abs(costE - costG) * 100,
+    breakEvenE: priceG * r.ratio,
+  };
+}
+
+/** Último preço por litro pago de cada combustível. */
+export function lastPrices(fuels) {
+  const out = {};
+  for (const f of [...fuels].sort((a, b) => a.date.localeCompare(b.date) || a.km - b.km)) out[f.fuel] = f.total / f.liters;
+  return out;
+}
+
+/* ---------- Lavagens ---------- */
+
+export const looksLikeWash = (s) => !s.revision && !(s.items?.length) && /lava(gem|-?jato|\b)|lavei|ducha|higieniza/i.test(`${s.title ?? ''} ${s.notes ?? ''}`);
+
+export function washSummary(D, year, cat = 'Lavagem') {
+  const all = D.expenses.filter((e) => e.category === cat && !isPlanned(e)).sort((a, b) => b.date.localeCompare(a.date));
+  const inYear = all.filter((e) => e.date.startsWith(String(year)));
+  const total = inYear.reduce((s, e) => s + e.value, 0);
+  return { count: inYear.length, total, avg: inYear.length ? total / inYear.length : null, last: all[0] ?? null };
 }

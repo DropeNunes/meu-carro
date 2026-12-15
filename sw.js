@@ -1,6 +1,6 @@
 // Mantém o app abrindo sem internet. Responde do cache e atualiza em segundo plano,
 // então uma versão nova publicada aparece na abertura seguinte.
-const CACHE = 'meu-carro-v1';
+const CACHE = 'meu-carro-v2';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/logic.js', 'js/plan.js', 'js/db.js',
