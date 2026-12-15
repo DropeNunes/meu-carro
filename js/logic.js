@@ -224,6 +224,10 @@ export function openingAlerts(D, today = todayISO()) {
     const age = diffDays(reading.date, today);
     if (age > 30) notes.push({ key: 'km', text: `Sua quilometragem não é atualizada há ${age} dias.` });
   }
+  const recallAge = D.settings.lastRecallCheck ? diffDays(D.settings.lastRecallCheck, today) : null;
+  if (D.settings.vin && (recallAge == null || recallAge > 180)) {
+    notes.push({ key: 'recall', text: recallAge == null ? 'Consulte se há recall para o seu chassi (Ajustes › Recall).' : `Sua última consulta de recall foi há ${recallAge} dias. Vale conferir de novo em Ajustes › Recall.` });
+  }
   const hasRecords = D.services.length + D.fuels.length + D.expenses.length > 0;
   const lastBackup = D.settings.lastBackup;
   if (hasRecords && (!lastBackup || diffDays(lastBackup, today) > 30)) {
@@ -358,8 +362,10 @@ export function annualEstimate(D, fixedCats, today = todayISO()) {
   const maintenance = D.services.filter(recent).reduce((s, r) => s + (r.cost || 0), 0);
   const other = D.expenses.filter((e) => !isPlanned(e) && !fixedCats.includes(e.category) && recent(e))
     .reduce((s, e) => s + e.value, 0);
-  const total = fixed.reduce((s, f) => s + (f.value ?? 0), 0) + (fuel ?? 0) + maintenance + other;
-  return { fixed, fuel, fuelCostKm, annualKm, maintenance, other, total };
+  const dep = fipeDepreciation(D.settings.fipe);
+  const depreciation = dep?.annual ?? null;
+  const total = fixed.reduce((s, f) => s + (f.value ?? 0), 0) + (fuel ?? 0) + maintenance + other + (depreciation ?? 0);
+  return { fixed, fuel, fuelCostKm, annualKm, maintenance, other, depreciation, dep, total };
 }
 
 /* ---------- Etanol ou gasolina ---------- */
@@ -422,4 +428,42 @@ export function washSummary(D, year, cat = 'Lavagem') {
   const inYear = all.filter((e) => e.date.startsWith(String(year)));
   const total = inYear.reduce((s, e) => s + e.value, 0);
   return { count: inYear.length, total, avg: inYear.length ? total / inYear.length : null, last: all[0] ?? null };
+}
+
+/* ---------- Gastos por mês ---------- */
+
+export function monthlyCosts(D, year) {
+  const months = Array.from({ length: 12 }, () => ({ fuel: 0, maintenance: 0, other: 0 }));
+  const at = (r) => (r.date.startsWith(String(year)) ? months[Number(r.date.slice(5, 7)) - 1] : null);
+  for (const f of D.fuels) { const m = at(f); if (m) m.fuel += f.total; }
+  for (const s of D.services) { const m = at(s); if (m) m.maintenance += s.cost || 0; }
+  for (const e of D.expenses) { const m = at(e); if (m && !isPlanned(e)) m.other += e.value; }
+  return months;
+}
+
+/* ---------- Fipe ---------- */
+
+export const fipeCurrent = (f) => (f?.history?.length ? f.history[f.history.length - 1] : null);
+
+/**
+ * Perda de valor estimada em 12 meses. Com um ano de histórico guardado, usa a
+ * queda real; antes disso, a diferença para o mesmo modelo um ano mais velho
+ * (quanto o carro perde por envelhecer um ano, nos preços de hoje).
+ */
+export function fipeDepreciation(f) {
+  const cur = fipeCurrent(f);
+  if (!cur) return null;
+  const old = f.history.find((h) => cur.ref - h.ref >= 12 && cur.ref - h.ref <= 14);
+  if (old) return { annual: old.value - cur.value, method: 'historico', from: old };
+  if (f.olderYear?.value) return { annual: cur.value - f.olderYear.value, method: 'idade', olderYear: f.olderYear };
+  return null;
+}
+
+/** Variação em relação ao mês anterior guardado. */
+export function fipeMonthChange(f) {
+  const h = f?.history ?? [];
+  if (h.length < 2) return null;
+  const a = h[h.length - 2];
+  const b = h[h.length - 1];
+  return b.ref - a.ref === 1 ? { diff: b.value - a.value, pct: (b.value - a.value) / a.value } : null;
 }

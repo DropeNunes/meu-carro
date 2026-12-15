@@ -1,9 +1,9 @@
 // Mantém o app abrindo sem internet. Responde do cache e atualiza em segundo plano,
 // então uma versão nova publicada aparece na abertura seguinte.
-const CACHE = 'meu-carro-v2';
+const CACHE = 'meu-carro-v3';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
-  'js/app.js', 'js/logic.js', 'js/plan.js', 'js/db.js',
+  'js/app.js', 'js/logic.js', 'js/plan.js', 'js/db.js', 'js/fipe.js', 'js/charts.js',
   'icons/apple-touch-icon.png', 'icons/icon-192.png', 'icons/icon-512.png',
 ];
 

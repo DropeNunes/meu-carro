@@ -1,4 +1,5 @@
 // Plano de Manutenção Programada do motor 1.3 16V Turbo Flex.
+// Itens com general: true não estão no manual: são recomendações gerais (pneus).
 // Fonte: manual do proprietário Jeep Compass 2023, capítulo H (págs. H-1 a H-6) e I (I-9, I-14, I-16).
 //
 // Como cada item é calculado:
@@ -35,6 +36,10 @@ export const PLAN = [
     note: 'Na 10ª revisão ou em 6 anos, o que ocorrer primeiro.' },
   { id: 'coolant', name: 'Líquido de arrefecimento', kind: 'Troca', km: 240000, months: 120, base: 'start', ref: 'H-6',
     note: 'Mopar Coolant OAT 50, sem diluição. 8 L no sistema.' },
+  { id: 'tireRotation', name: 'Rodízio de pneus', kind: 'Serviço', km: 10000, base: 'setup', general: true,
+    note: 'Recomendação geral de mercado, não faz parte do plano do manual. Ajuda os quatro pneus a gastarem por igual. Aproveite para conferir alinhamento e balanceamento.' },
+  { id: 'tires', name: 'Troca dos pneus', kind: 'Troca', km: 50000, months: 60, base: 'start', general: true,
+    note: 'Referência geral, não é prazo do manual: o desgaste real manda. Troque antes se o sulco chegar a 1,6 mm (indicador TWI, limite legal) ou se houver bolhas, cortes ou rachaduras. Se já trocou, registre a troca para o app contar a partir dela.' },
   { id: 'levels', name: 'Níveis, pneus, luzes e palhetas', kind: 'Você mesmo', km: 1000, base: 'setup', owner: true, ref: 'H-1',
     note: 'A cada 1.000 km ou antes de viagens longas: arrefecimento, freios, lavador, pressão e estado dos pneus, iluminação e limpadores.' },
   { id: 'oilLevel', name: 'Nível de óleo do motor', kind: 'Você mesmo', km: 3000, base: 'setup', owner: true, ref: 'H-1',

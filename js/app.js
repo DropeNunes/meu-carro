@@ -1,6 +1,8 @@
 import { PLAN, SPECS, FUELS, EXPENSE_CATS, FUEL_REFERENCE, FIXED_CATS, WASH_CAT } from './plan.js';
 import * as L from './logic.js';
 import * as db from './db.js';
+import * as fipe from './fipe.js';
+import { lineChart, stackedBars, bindCharts } from './charts.js';
 
 const $ = (s, root = document) => root.querySelector(s);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -176,9 +178,32 @@ function fuelView() {
   <h2>Média por combustível</h2>
   <div class="stats">${cards}</div>
   <p class="note">Referência da ficha técnica do Inmetro. Em trajetos muito curtos, é normal ficar abaixo dela.</p>
+  ${fuelChart()}
   ${calcCard()}
   <h2>Abastecimentos</h2>
   <div class="list">${list.length ? list.map(row).join('') : '<div class="empty">Nenhum abastecimento registrado.</div>'}</div>`;
+}
+
+function fuelChart() {
+  const segs = L.fuelSegments(D.fuels).filter((x) => x.fuel !== 'mistura');
+  if (segs.length < 2) return '';
+  const day = (d) => L.diffDays('2000-01-01', d);
+  const series = FUELS.map(([id, name], i) => ({
+    name, color: i === 0 ? '--s2' : '--s1',
+    points: segs.filter((x) => x.fuel === id).map((x) => ({
+      x: day(x.endDate), y: x.kml,
+      tip: `${L.fmtDate(x.endDate)} · ${name}: ${L.fmtNum(x.kml)} km/l · ${L.fmtBRL(x.costKm)}/km · ${L.fmtKm(x.dist)}`,
+    })),
+  })).filter((x) => x.points.length);
+  const first = segs.reduce((m, x) => (x.endDate < m ? x.endDate : m), segs[0].endDate);
+  const last = segs.reduce((m, x) => (x.endDate > m ? x.endDate : m), segs[0].endDate);
+  const short = (d) => L.fmtDate(d).slice(0, 5);
+  return `<h2>Consumo por tanque</h2>
+  <div class="card">${lineChart({
+    series, label: 'Consumo em km/l de cada tanque medido',
+    yFmt: (v) => L.fmtNum(v, Number.isInteger(Math.round(v * 1e6) / 1e5) ? 1 : 2),
+    xTicks: first === last ? [{ x: day(first), label: short(first) }] : [{ x: day(first), label: short(first) }, { x: day(last), label: short(last) }],
+  })}</div>`;
 }
 
 /* ---------- Calculadora etanol x gasolina ---------- */
@@ -240,6 +265,8 @@ function moneyView() {
     ${Object.entries(y.byCat).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<div class="kv"><span>${esc(k)}</span><span class="num">${L.fmtBRL(v)}</span></div>`).join('')}
     <div class="kv"><span>Km rodados no ano</span><span class="num">${y.km ? L.fmtKm(y.km) : '—'}</span></div>
   </div>
+  ${monthChart(y)}
+  ${fipeCard()}
   ${fixedCard()}
   ${washCard()}
   ${estimateCard()}
@@ -247,6 +274,56 @@ function moneyView() {
   <h2>Despesas de ${moneyYear}</h2>
   <div class="list">${list.length ? list.map(row).join('') : '<div class="empty">Nenhuma despesa neste ano.</div>'}</div>
   <p class="note">Manutenção e combustível entram no total a partir de Serviços e Consumo. Valores a pagar não entram no total pago nem no custo por km.</p>`;
+}
+
+const MONTHS = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+
+function monthChart() {
+  const m = L.monthlyCosts(D, moneyYear);
+  const legend = [{ name: 'Combustível', color: '--s1' }, { name: 'Manutenção', color: '--s2' }, { name: 'Outras', color: '--s3' }];
+  const chart = stackedBars({
+    label: `Gastos por mês em ${moneyYear}`,
+    legend,
+    yFmt: (v) => (v >= 1000 ? `${L.fmtNum(v / 1000, v % 1000 ? 1 : 0)} mil` : L.fmtNum(v, 0)),
+    groups: m.map((x, i) => ({
+      label: MONTHS[i][0].toUpperCase(),
+      tip: `${MONTHS[i]}/${moneyYear}: ${L.fmtBRL(x.fuel + x.maintenance + x.other)} · combustível ${L.fmtBRL(x.fuel)} · manutenção ${L.fmtBRL(x.maintenance)} · outras ${L.fmtBRL(x.other)}`,
+      parts: [{ value: x.fuel, color: '--s1' }, { value: x.maintenance, color: '--s2' }, { value: x.other, color: '--s3' }],
+    })),
+  });
+  return chart ? `<h2>Gastos por mês</h2><div class="card">${chart}</div>` : '';
+}
+
+function fipeCard() {
+  const f = D.settings.fipe;
+  if (!f) {
+    return `<h2>Valor do carro (Fipe)</h2>
+    <div class="card"><p class="note" style="margin-bottom:10px">Escolha o seu modelo na Tabela Fipe para acompanhar o valor do carro e incluir a depreciação no custo anual.</p>
+    <button class="btn block" data-act="fipePicker">Escolher veículo na Fipe</button></div>`;
+  }
+  const cur = L.fipeCurrent(f);
+  const ch = L.fipeMonthChange(f);
+  const dep = L.fipeDepreciation(f);
+  const seg = L.fixedCostsTable(D, ['Seguro'], [moneyYear]).totals[0];
+  const pts = f.history.map((h) => ({ x: h.ref, y: h.value, tip: `${h.month}: ${L.fmtBRL(h.value)}` }));
+  const chart = pts.length > 1 ? lineChart({
+    series: [{ name: 'Valor Fipe', color: '--s1', points: pts }],
+    label: 'Valor do carro na Tabela Fipe por mês',
+    yFmt: (v) => `${L.fmtNum(v / 1000, 0)} mil`,
+    xTicks: [f.history[0], f.history[f.history.length - 1]].map((h) => ({ x: h.ref, label: h.month.replace(' de ', '/').slice(0, 3) + '/' + h.month.slice(-2) })),
+  }) : '';
+  return `<h2>Valor do carro (Fipe)</h2>
+  <div class="card">
+    ${cur ? `<div class="row-between"><strong style="font-size:26px" class="num">${L.fmtBRL(cur.value)}</strong><span class="muted small">${esc(cur.month)}</span></div>` : '<p class="muted">Sem valor consultado ainda.</p>'}
+    ${ch ? `<p class="small" style="margin-top:2px">${ch.diff <= 0 ? '▼' : '▲'} ${L.fmtBRL(Math.abs(ch.diff))} (${L.fmtNum(Math.abs(ch.pct) * 100, 1)}%) em relação ao mês anterior</p>` : ''}
+    ${chart}
+    ${dep ? `<div class="kv"><span>Depreciação estimada</span><span>${L.fmtBRL(dep.annual)} por ano · ${L.fmtBRL(dep.annual / 12)}/mês</span></div>` : ''}
+    ${seg && cur ? `<div class="kv"><span>Seguro de ${moneyYear}</span><span>${L.fmtNum((seg / cur.value) * 100, 1)}% do valor Fipe</span></div>` : ''}
+    <p class="note" style="margin-top:8px">${esc(f.model)} ${f.modelYear} · código ${esc(f.codeFipe)}.
+    ${dep?.method === 'idade' ? `A depreciação compara com o mesmo modelo ${dep.olderYear.modelYear} na tabela de hoje (${L.fmtBRL(dep.olderYear.value)}). Depois de 12 meses de histórico guardado, passa a usar a queda real do seu carro.` : dep?.method === 'historico' ? `Depreciação calculada pela queda real desde ${esc(dep.from.month)}.` : ''}
+    ${f.checkedAt ? `Consultado em ${L.fmtDate(f.checkedAt)}.` : ''}</p>
+    <div class="btn-row"><button class="btn" data-act="fipeUpdate">Atualizar</button><button class="btn" data-act="fipePicker">Trocar veículo</button></div>
+  </div>`;
 }
 
 function fixedCard() {
@@ -302,9 +379,10 @@ function estimateCard() {
     <div class="kv"><span>Combustível${a.annualKm ? `<br><small>${L.fmtKm(a.annualKm)} por ano</small>` : ''}</span><span class="num">${a.fuel == null ? 'faltam medições' : L.fmtBRL(a.fuel)}</span></div>
     <div class="kv"><span>Manutenção (12 meses)</span><span class="num">${L.fmtBRL(a.maintenance)}</span></div>
     <div class="kv"><span>Outras despesas (12 meses)</span><span class="num">${L.fmtBRL(a.other)}</span></div>
+    <div class="kv"><span>Depreciação (Fipe)</span><span class="num">${a.depreciation == null ? 'Fipe não configurada' : L.fmtBRL(a.depreciation)}</span></div>
     <div class="kv"><span><strong style="color:var(--ink)">Total por ano</strong></span><span class="num"><strong>${L.fmtBRL(a.total)}</strong></span></div>
     <div class="kv"><span>Por mês</span><span class="num">${L.fmtBRL(a.total / 12)}</span></div>
-    <p class="note" style="margin-top:8px">IPVA, licenciamento e seguro usam o ano mais recente lançado, pago ou previsto. O combustível usa o seu custo por km dos últimos 12 meses multiplicado pela sua média de km. O carro em si (parcela, depreciação) não entra.</p>
+    <p class="note" style="margin-top:8px">IPVA, licenciamento e seguro usam o ano mais recente lançado, pago ou previsto. O combustível usa o seu custo por km dos últimos 12 meses multiplicado pela sua média de km. A depreciação vem da Tabela Fipe. Parcela de financiamento não entra.</p>
   </div>`;
 }
 
@@ -682,6 +760,16 @@ function settingsPanel() {
       <label class="f">Km dessa revisão<input name="revKm" inputmode="numeric" value="${s.lastRev.km}"></label>
     </div>
     <label class="check"><input type="checkbox" name="severe" ${s.severeOil ? 'checked' : ''}><span><strong>Utilização severa</strong><br><span class="note">Prazo do óleo pela metade: 6.000 km ou 6 meses. Trajetos curtos e repetidos, abaixo de 7-8 km (manual, pág. H-2).</span></span></label>
+    <h2>Tabela Fipe</h2>
+    <p class="note" style="margin-bottom:10px">${s.fipe ? `${esc(s.fipe.model)} ${s.fipe.modelYear} · código ${esc(s.fipe.codeFipe)}` : 'Nenhum veículo escolhido.'}</p>
+    <button type="button" class="btn block" data-act="fipePicker">${s.fipe ? 'Trocar veículo' : 'Escolher veículo na Fipe'}</button>
+    <h2>Recall</h2>
+    <label class="f">Chassi (VIN)<input name="vin" value="${esc(s.vin)}" maxlength="17" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="17 caracteres"><small>Fica no documento do carro (CRLV) e gravado no para-brisa. Fica guardado só neste iPhone.</small></label>
+    <p class="note" style="margin-bottom:10px">${s.lastRecallCheck ? `Última consulta: ${L.fmtDate(s.lastRecallCheck)}.` : 'Nenhuma consulta registrada.'} O app lembra de consultar de novo a cada 6 meses.</p>
+    <a class="btn block" data-act="recallCheck" href="https://portalservicos.senatran.serpro.gov.br/" target="_blank" rel="noopener">Consultar na Senatran</a>
+    <a class="btn block" style="margin-top:10px" data-act="recallCheck" href="https://www.jeep.com.br/" target="_blank" rel="noopener">Site da Jeep</a>
+    <a class="btn block" style="margin-top:10px" data-act="recallCheck" href="tel:08007037150">Ligar para a Jeep (0800 703 7150)</a>
+    <p class="note" style="margin-top:8px">Ao tocar, o chassi é copiado para colar no site. Na Senatran, entre com a conta gov.br e procure a consulta de recall.</p>
     <h2>Seus dados</h2>
     <p class="note" style="margin-bottom:10px">Tudo fica só neste iPhone. Salve o backup no iCloud Drive para não perder os dados se o app for removido ou o iOS limpar o armazenamento.${s.lastBackup ? ` Último backup: ${L.fmtDate(s.lastBackup)}.` : ' Nenhum backup feito ainda.'}</p>
     <button type="button" class="btn block" data-act="backup">Fazer backup</button>
@@ -695,8 +783,10 @@ function settingsPanel() {
       const revKm = L.parseKm(fd.get('revKm'));
       if (!setupKm || !fd.get('setupDate') || !revN || revKm == null || !fd.get('revDate')) return 'Preencha os dados do cadastro.';
       if (revKm > setupKm) return 'A km da última revisão não pode ser maior que a km do cadastro.';
+      const vin = fd.get('vin').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (vin && vin.length !== 17) return 'O chassi tem 17 caracteres. Confira ou deixe em branco.';
       await db.saveSettings({
-        ...s, name: fd.get('name').trim() || s.name, plate: fd.get('plate').trim(), startDate: fd.get('startDate'), severeOil: form.severe.checked,
+        ...D.settings, vin, name: fd.get('name').trim() || s.name, plate: fd.get('plate').trim(), startDate: fd.get('startDate'), severeOil: form.severe.checked,
         setupKm, setupDate: fd.get('setupDate'), lastRev: { n: revN, date: fd.get('revDate'), km: revKm },
       });
     },
@@ -744,6 +834,119 @@ async function restore(ev) {
   }
 }
 
+/* ---------- Fipe ---------- */
+
+const FIPE_DAYS = 7;
+
+function fipePicker() {
+  openPanel('Escolher veículo na Fipe', `
+    <p class="note" style="margin-bottom:12px">Escolha marca, modelo e ano exatamente como aparecem na Tabela Fipe.</p>
+    <label class="f">Marca<select id="fp-brand"><option>Carregando…</option></select></label>
+    <label class="f">Modelo<input id="fp-filter" placeholder="Filtrar, ex.: limited t270" autocomplete="off" disabled>
+      <select id="fp-model" disabled><option value="">Escolha a marca</option></select></label>
+    <label class="f">Ano<select id="fp-year" disabled><option value="">Escolha o modelo</option></select></label>
+    <p id="fp-msg" class="note" style="margin-bottom:12px"></p>
+    <button class="btn primary block" id="fp-save" disabled>Usar este veículo</button>`);
+  const d = $('#sheet');
+  const brand = $('#fp-brand', d);
+  const model = $('#fp-model', d);
+  const filter = $('#fp-filter', d);
+  const year = $('#fp-year', d);
+  const msg = $('#fp-msg', d);
+  const save = $('#fp-save', d);
+  const opts = (list, pick) => list.map((x) => `<option value="${esc(x.code)}" ${x.code === pick ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
+  const fail = (err) => { msg.textContent = err.message; };
+  const cur = D.settings.fipe;
+  let modelList = [];
+
+  const loadYears = async () => {
+    year.disabled = true; save.disabled = true;
+    if (!model.value) return;
+    year.innerHTML = '<option>Carregando…</option>';
+    try {
+      const ys = await fipe.years(brand.value, model.value);
+      year.innerHTML = opts(ys, cur?.yearCode ?? ys.find((y) => y.name.startsWith('2023'))?.code);
+      year.disabled = false; save.disabled = false;
+    } catch (err) { fail(err); }
+  };
+  const drawModels = (pick) => {
+    const q = filter.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const list = modelList.filter((m) => q.every((w) => m.name.toLowerCase().includes(w)));
+    model.innerHTML = `<option value="">${list.length} modelo${list.length === 1 ? '' : 's'}</option>${opts(list, pick)}`;
+  };
+  const loadModels = async (pick) => {
+    model.disabled = true; filter.disabled = true; year.disabled = true; save.disabled = true;
+    model.innerHTML = '<option>Carregando…</option>';
+    try {
+      modelList = await fipe.models(brand.value);
+      model.disabled = false; filter.disabled = false;
+      drawModels(pick);
+      if (model.value) await loadYears();
+    } catch (err) { fail(err); }
+  };
+
+  (async () => {
+    try {
+      const bs = await fipe.brands();
+      const jeep = bs.find((b) => /jeep/i.test(b.name))?.code;
+      brand.innerHTML = opts(bs, cur?.brandCode ?? jeep);
+      await loadModels(cur?.modelCode);
+      if (!cur) {
+        // Sugere o modelo a partir do nome do veículo no cadastro: usa o máximo de
+        // palavras que ainda encontra algum modelo e escolhe se sobrar um só.
+        const brandName = bs.find((b) => b.code === brand.value)?.name.toLowerCase();
+        let words = D.settings.name.toLowerCase().split(/\s+/).filter((w) => w && w !== brandName && !/^(19|20)\d\d$/.test(w));
+        const match = () => modelList.filter((m) => words.every((w) => m.name.toLowerCase().includes(w)));
+        while (words.length && !match().length) words = words.slice(0, -1);
+        if (words.length) {
+          filter.value = words.join(' ');
+          drawModels();
+          const only = [...model.options].filter((o) => o.value);
+          if (only.length === 1) { model.value = only[0].value; await loadYears(); }
+        }
+      }
+    } catch (err) { fail(err); }
+  })();
+
+  brand.addEventListener('change', () => { filter.value = ''; loadModels(); });
+  filter.addEventListener('input', () => { drawModels(model.value); });
+  model.addEventListener('change', loadYears);
+  year.addEventListener('change', () => { save.disabled = !year.value; });
+  save.addEventListener('click', async () => {
+    save.disabled = true;
+    msg.textContent = 'Consultando a Fipe…';
+    try {
+      const p = await fipe.price(brand.value, model.value, year.value);
+      const base = { brandCode: brand.value, modelCode: model.value, yearCode: year.value, codeFipe: p.codeFipe, model: p.model, modelYear: p.modelYear, history: [] };
+      const sameCar = cur && cur.codeFipe === p.codeFipe && cur.yearCode === year.value;
+      const updated = await fipe.refresh(sameCar ? { ...cur, ...base, history: cur.history } : base);
+      await db.saveSettings({ ...D.settings, fipe: updated });
+      d.close();
+      route = 'money';
+      await refresh();
+    } catch (err) { fail(err); save.disabled = false; }
+  });
+}
+
+/** Atualiza o valor Fipe. silent: em segundo plano, sem avisos de erro. */
+async function fipeUpdate({ silent } = {}) {
+  const f = D?.settings?.fipe;
+  if (!f) return;
+  try {
+    const updated = await fipe.refresh(f);
+    await db.saveSettings({ ...D.settings, fipe: updated });
+    D = await db.loadAll();
+    if (!$('#sheet').open) render();
+  } catch (err) {
+    if (!silent) alert(err.message);
+  }
+}
+
+function maybeFipeUpdate() {
+  const f = D?.settings?.fipe;
+  if (f && (!f.checkedAt || L.diffDays(f.checkedAt, L.todayISO()) >= FIPE_DAYS) && navigator.onLine !== false) fipeUpdate({ silent: true });
+}
+
 /* ---------- Popup de abertura ---------- */
 
 const POPUP_GAP = 4 * 3600 * 1000;
@@ -764,12 +967,23 @@ function maybePopup() {
   d.showModal();
 }
 
+async function recallCheck() {
+  const input = $('#sheet input[name=vin]');
+  const vin = (input?.value ?? D.settings.vin ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (vin) navigator.clipboard?.writeText(vin).catch(() => {});
+  await db.saveSettings({ ...D.settings, ...(vin.length === 17 ? { vin } : {}), lastRecallCheck: L.todayISO() });
+  D = await db.loadAll();
+}
+
 /* ---------- Eventos ---------- */
 
 const ACTIONS = {
   nav: ({ to }) => { route = to; render(); scrollTo(0, 0); },
   km: kmForm,
   odoList: odometerPanel,
+  fipePicker,
+  fipeUpdate: () => fipeUpdate(),
+  recallCheck,
   moveWashes,
   fuelForm,
   expenseForm,
@@ -822,12 +1036,14 @@ document.addEventListener('submit', async (ev) => {
 });
 
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) maybePopup();
+  if (!document.hidden) { maybePopup(); maybeFipeUpdate(); }
 });
+bindCharts();
 
 (async function start() {
   await refresh();
   maybePopup();
+  maybeFipeUpdate();
   navigator.storage?.persist?.().catch(() => {});
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
