@@ -352,7 +352,7 @@ function fixedCard() {
     </div>
     ${diff != null ? `<p class="note" style="margin-top:8px">${diff >= 0 ? 'Aumento' : 'Redução'} de ${L.fmtNum(Math.abs(diff) * 100, 1)}% de ${years[0]} para ${years[1]}.</p>`
       : missing.length && t.totals[1] ? `<p class="note" style="margin-top:8px">Falta lançar ${missing.join(' e ').toLowerCase()} de ${years[1]} para comparar os anos.</p>` : ''}
-    <p class="note" style="margin-top:8px">Toque num valor para editar. Lance como "a pagar" com a data de vencimento e o app avisa 30 dias antes. Seguro parcelado pode ter uma despesa por parcela.</p>
+    <p class="note" style="margin-top:8px">Toque num valor para editar. Lance como "a pagar" com a data de vencimento e o app avisa 30 dias antes. IPVA e seguro podem ser lançados parcelados: escolha o número de parcelas e o app cria uma despesa por mês, todas contadas no ano da 1ª parcela.</p>
   </div>`;
 }
 
@@ -520,6 +520,8 @@ function lastFuel() {
   return last?.fuel ?? 'gasolina';
 }
 
+const INSTALLMENT_CATS = ['IPVA', 'Seguro'];
+
 function expenseForm({ id, category, year, from, wash } = {}) {
   const e = D.expenses.find((x) => x.id === id);
   const src = D.expenses.find((x) => x.id === from);
@@ -529,25 +531,57 @@ function expenseForm({ id, category, year, from, wash } = {}) {
   const planned = e ? L.isPlanned(e) : !!futureYear;
   const cat = e?.category ?? category ?? (wash ? WASH_CAT : EXPENSE_CATS[0]);
   const date = e?.date ?? (src ? `${year}${src.date.slice(4)}` : year && year !== today.slice(0, 4) ? `${year}-01-31` : today);
-  const value = e?.value ?? src?.value ?? null;
-  const note = e?.note ?? (src ? src.note : '');
+  // Ao copiar de um ano parcelado, sugere o total do ano e o mesmo número de parcelas.
+  const srcGroup = src?.group ? D.expenses.filter((x) => x.group === src.group) : null;
+  const srcFirst = srcGroup ? srcGroup.sort((a, b) => a.date.localeCompare(b.date))[0] : null;
+  const value = e?.value ?? (srcGroup ? srcGroup.reduce((s, x) => s + x.value, 0) : src?.value) ?? null;
+  const note = e?.note ?? (src ? L.stripInstallment(src.note) : '');
+  const nParcels = srcGroup ? srcGroup.length : 1;
+  const firstDate = srcFirst && !e ? `${year}${srcFirst.date.slice(4)}` : date;
+  const group = e?.group ? D.expenses.filter((x) => x.group === e.group) : [];
+  const canSplit = !e;
   openForm(e ? 'Editar despesa' : wash ? 'Nova lavagem' : 'Nova despesa', `
     <label class="f">Categoria<select name="category">${EXPENSE_CATS.map((c) => `<option ${cat === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
     <label class="f">Situação<select name="status">
       <option value="paid" ${planned ? '' : 'selected'}>Pago</option>
       <option value="planned" ${planned ? 'selected' : ''}>A pagar (previsto)</option>
     </select></label>
+    ${canSplit ? `<label class="f" id="parcels-row" ${INSTALLMENT_CATS.includes(cat) ? '' : 'hidden'}>Pagamento<select name="parcels">
+      ${Array.from({ length: 12 }, (_, i) => i + 1).map((n) => `<option value="${n}" ${n === nParcels ? 'selected' : ''}>${n === 1 ? 'À vista (1x)' : `Parcelado em ${n}x`}</option>`).join('')}
+    </select></label>` : ''}
     <div class="two">
-      <label class="f"><span id="date-label">${planned ? 'Vencimento' : 'Data'}</span><input name="date" type="date" value="${date}"></label>
-      <label class="f">Valor (R$)<input name="value" inputmode="decimal" value="${value != null ? L.fmtNum(value, 2) : ''}" placeholder="0,00"></label>
+      <label class="f"><span id="date-label">${planned ? 'Vencimento' : 'Data'}</span><input name="date" type="date" value="${firstDate}"></label>
+      <label class="f"><span id="value-label">Valor (R$)</span><input name="value" inputmode="decimal" value="${value != null ? L.fmtNum(value, 2) : ''}" placeholder="0,00"></label>
     </div>
+    <p id="parcels-info" class="note" style="margin:-6px 0 12px" hidden></p>
     ${src && !e ? `<p class="note" style="margin:-6px 0 12px">Valor e data copiados de ${src.date.slice(0, 4)}. Ajuste quando sair o valor oficial.</p>` : ''}
-    <label class="f">Observação<input name="note" value="${esc(note)}" placeholder="${cat === 'Seguro' ? 'Ex.: seguradora, parcela 1/4' : cat === WASH_CAT ? 'Ex.: completa, lava-jato' : ''}"></label>
+    ${group.length > 1 ? `<p class="note" style="margin:-6px 0 12px">Esta é uma parcela de ${group.length} (total ${L.fmtBRL(group.reduce((s, x) => s + x.value, 0))}). A edição vale só para esta parcela.</p>` : ''}
+    <label class="f">Observação<input name="note" value="${esc(note)}" placeholder="${cat === 'Seguro' ? 'Ex.: seguradora' : cat === WASH_CAT ? 'Ex.: completa, lava-jato' : ''}"></label>
     ${e && L.isPlanned(e) ? '<button type="button" class="btn block" id="mark-paid" style="margin-bottom:10px">Marcar como pago hoje</button>' : ''}`, {
     onReady: (form) => {
-      form.status.addEventListener('change', () => {
-        $('#date-label', form).textContent = form.status.value === 'planned' ? 'Vencimento' : 'Data';
+      const parcels = () => (form.parcels && !$('#parcels-row', form).hidden ? Number(form.parcels.value) : 1);
+      const update = () => {
+        const n = parcels();
+        const planned = form.status.value === 'planned';
+        $('#date-label', form).textContent = n > 1 ? (planned ? '1º vencimento' : '1ª parcela') : planned ? 'Vencimento' : 'Data';
+        $('#value-label', form).textContent = n > 1 ? 'Valor total (R$)' : 'Valor (R$)';
+        const info = $('#parcels-info', form);
+        const v = L.parseNum(form.value.value);
+        info.hidden = n < 2;
+        if (n > 1) {
+          const parts = v > 0 ? L.splitInstallments(v, n) : null;
+          const last = form.date.value ? L.addMonths(form.date.value, n - 1) : null;
+          info.textContent = `${parts ? `${n}x de ${L.fmtBRL(parts[parts.length - 1])}${parts[0] !== parts[parts.length - 1] ? ` (1ª de ${L.fmtBRL(parts[0])})` : ''}` : `${n} parcelas`}, todo mês${last ? ` até ${L.fmtDate(last)}` : ''}. Parcelas com vencimento futuro ficam "a pagar" e o app avisa antes de cada uma.`;
+        }
+      };
+      form.category.addEventListener('change', () => {
+        const row = $('#parcels-row', form);
+        if (row) row.hidden = !INSTALLMENT_CATS.includes(form.category.value);
+        update();
       });
+      form.addEventListener('input', update);
+      form.addEventListener('change', update);
+      update();
       $('#mark-paid', form)?.addEventListener('click', () => {
         form.status.value = 'paid';
         form.date.value = L.todayISO();
@@ -555,15 +589,38 @@ function expenseForm({ id, category, year, from, wash } = {}) {
         form.requestSubmit();
       });
     },
-    onSubmit: async (fd) => {
+    onSubmit: async (fd, form) => {
       const v = L.parseNum(fd.get('value'));
       const d = fd.get('date');
       const status = fd.get('status');
+      const category = fd.get('category');
+      const noteTxt = fd.get('note').trim();
       if (!d || !v || v <= 0) return 'Informe a data e o valor.';
       if (status === 'paid' && d > L.todayISO()) return 'Um pagamento feito não pode ter data futura. Se ainda vai pagar, escolha "A pagar".';
-      await db.put('expenses', { ...(e ?? {}), date: d, value: v, category: fd.get('category'), note: fd.get('note').trim(), status });
+      const n = canSplit && INSTALLMENT_CATS.includes(category) && !$('#parcels-row', form).hidden ? Number(fd.get('parcels')) || 1 : 1;
+      if (n > 1) {
+        const now = L.todayISO();
+        const g = db.newId();
+        const refYear = Number(d.slice(0, 4));
+        const parts = L.splitInstallments(v, n);
+        for (let i = 0; i < n; i++) {
+          const date = L.addMonths(d, i);
+          // "Pago" vale para as parcelas já vencidas; as futuras ficam a pagar.
+          const st = status === 'paid' && date <= now ? 'paid' : 'planned';
+          const tag = `parcela ${i + 1}/${n}`;
+          await db.put('expenses', { date, value: parts[i], category, note: noteTxt ? `${noteTxt} · ${tag}` : tag, status: st, group: g, refYear });
+        }
+        return;
+      }
+      await db.put('expenses', { ...(e ?? {}), date: d, value: v, category, note: noteTxt, status });
     },
-    onDelete: e ? () => db.remove('expenses', e.id) : null,
+    onDelete: e ? async () => {
+      if (group.length > 1 && confirm(`Excluir também as outras ${group.length - 1} parcelas deste lançamento? Cancelar exclui só esta parcela.`)) {
+        for (const x of group) await db.remove('expenses', x.id);
+      } else {
+        await db.remove('expenses', e.id);
+      }
+    } : null,
   });
 }
 

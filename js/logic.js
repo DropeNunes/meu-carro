@@ -311,12 +311,25 @@ export function yearsWithData(D, today = todayISO()) {
 
 /* ---------- IPVA, licenciamento e seguro ---------- */
 
+/** Ano de referência: parcelas contam no ano da 1ª parcela, mesmo que algumas caiam no ano seguinte. */
+export const refYearOf = (e) => e.refYear ?? Number(e.date.slice(0, 4));
+
+/** Divide um total em n parcelas em centavos; a diferença de arredondamento vai na 1ª. */
+export function splitInstallments(total, n) {
+  const cents = Math.round(total * 100);
+  const base = Math.floor(cents / n);
+  return Array.from({ length: n }, (_, i) => (base + (i === 0 ? cents - base * n : 0)) / 100);
+}
+
+/** Tira o "parcela x/y" de uma observação. */
+export const stripInstallment = (note) => (note ?? '').replace(/\s*·?\s*parcela \d+\/\d+\s*$/i, '').trim();
+
 /** Soma por categoria e ano, separando o que foi pago do que está previsto. */
 export function fixedCostsTable(D, cats, years) {
   const rows = cats.map((cat) => ({
     cat,
     cells: years.map((y) => {
-      const list = D.expenses.filter((e) => e.category === cat && e.date.startsWith(String(y)));
+      const list = D.expenses.filter((e) => e.category === cat && refYearOf(e) === y);
       const paid = list.filter((e) => !isPlanned(e)).reduce((s, e) => s + e.value, 0);
       const planned = list.filter(isPlanned).reduce((s, e) => s + e.value, 0);
       return { year: y, paid, planned, total: paid + planned, count: list.length, last: list.sort((a, b) => b.date.localeCompare(a.date))[0] ?? null };
@@ -347,8 +360,8 @@ export function annualEstimate(D, fixedCats, today = todayISO()) {
   const fixed = fixedCats.map((cat) => {
     const list = D.expenses.filter((e) => e.category === cat);
     if (!list.length) return { cat, value: null, year: null };
-    const year = Math.max(...list.map((e) => Number(e.date.slice(0, 4))));
-    const value = list.filter((e) => e.date.startsWith(String(year))).reduce((s, e) => s + e.value, 0);
+    const year = Math.max(...list.map(refYearOf));
+    const value = list.filter((e) => refYearOf(e) === year).reduce((s, e) => s + e.value, 0);
     return { cat, value, year };
   });
   const since = addDays(today, -365);
