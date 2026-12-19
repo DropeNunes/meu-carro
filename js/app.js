@@ -16,7 +16,13 @@ const ICONS = {
   money: icon('<circle cx="12" cy="12" r="9"/><path d="M15 9.500c-.5-1.200-1.600-1.800-3-1.800-1.700 0-3 .9-3 2.200 0 3 6 1.500 6 4.300 0 1.300-1.300 2.200-3 2.200-1.500 0-2.700-.7-3.100-1.900M12 6v12"/>'),
   gear: icon('<circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1.200l2-1.500-2-3.400-2.300.9a7 7 0 0 0-2-1.200L14 3h-4l-.6 2.600a7 7 0 0 0-2 1.200l-2.300-.9-2 3.400 2 1.500a7 7 0 0 0 0 2.400l-2 1.500 2 3.400 2.300-.9a7 7 0 0 0 2 1.200L10 21h4l.6-2.600a7 7 0 0 0 2-1.200l2.300.9 2-3.400-2-1.500c.1-.4.1-.8.1-1.200z"/>'),
   close: icon('<path d="M6 6l12 12M18 6L6 18"/>'),
+  plus: icon('<path d="M12 5v14M5 12h14"/>'),
 };
+// Cabeçalho com título grande, no estilo dos apps da Apple.
+const head = (title, { eyebrow = '', lead = '', action = '' } = {}) => `
+  <header class="lt"><div>${eyebrow ? `<p class="eyebrow">${eyebrow}</p>` : ''}<h1>${title}</h1></div>${action}</header>
+  ${lead ? `<p class="lead">${lead}</p>` : ''}`;
+const addBtn = (act, label) => `<button class="tb" data-act="${act}" aria-label="${label}">${ICONS.plus}</button>`;
 const TABS = [['home', 'Início'], ['plan', 'Plano'], ['history', 'Serviços'], ['fuel', 'Consumo'], ['money', 'Custos']];
 const LEVEL = { overdue: 'Vencido', grace: 'Na tolerância', unknown: 'Verificar', soon: 'Próximo', ok: 'Em dia' };
 const badge = (level) => `<span class="badge ${level}">${LEVEL[level]}</span>`;
@@ -49,8 +55,8 @@ function render() {
 
 function setupView() {
   return `
-  <div class="head"><div><h1>Meu Carro</h1><p class="sub">Vamos cadastrar a situação atual do carro.</p></div></div>
-  <form id="setup-form" class="card">
+  ${head('Meu Carro', { lead: 'Vamos cadastrar a situação atual do carro.' })}
+  <form id="setup-form">
     <div id="form-err" class="err" hidden></div>
     <label class="f">Veículo<input name="name" value="Jeep Compass Limited T270 1.3 TB 4x2 2023" required></label>
     <label class="f">Quilometragem atual<input name="km" inputmode="numeric" placeholder="Ex.: 25.000" required></label>
@@ -59,8 +65,8 @@ function setupView() {
       <label class="f">Data da última revisão<input name="date" type="date" max="${L.todayISO()}" required></label>
       <label class="f">Km nessa revisão<input name="revKm" inputmode="numeric" required></label>
     </div>
-    <label class="check"><input type="checkbox" name="severe" checked><span><strong>Utilização severa</strong><br><span class="note">Marque se o uso é principalmente em trajetos curtos, abaixo de 7-8 km. O manual reduz à metade o prazo do óleo (pág. H-2).</span></span></label>
-    <button class="btn primary block" style="margin-top:14px">Começar</button>
+    <div class="card"><label class="check"><input type="checkbox" name="severe" checked><span>Utilização severa<br><span class="note">Marque se o uso é principalmente em trajetos curtos, abaixo de 7-8 km. O manual reduz à metade o prazo do óleo (pág. H-2).</span></span></label></div>
+    <button class="pill" style="margin-top:18px">Começar</button>
   </form>`;
 }
 
@@ -74,27 +80,24 @@ function homeView() {
   const year = Number(L.todayISO().slice(0, 4));
   const summary = L.yearSummary(D, year);
   return `
-  <div class="head">
-    <div><h1>Meu Carro</h1><p class="sub">${esc(D.settings.name)}</p></div>
-    <button class="icon-btn" data-act="settings" aria-label="Ajustes">${ICONS.gear}</button>
-  </div>
-  <section class="card odo">
-    <div><span class="small muted">Quilometragem</span><strong>${L.fmtKm(odo)}</strong>
-    ${rate ? `<span class="small muted">Cerca de ${L.fmtNum(rate * 30, 0)} km por mês</span>` : ''}
-    <button class="link" data-act="odoList" style="display:block;margin-top:6px">Ver leituras</button></div>
-    <button class="btn primary" data-act="km">Atualizar</button>
+  ${head('Meu Carro', { eyebrow: esc(D.settings.name), action: `<button class="tb" data-act="settings" aria-label="Ajustes">${ICONS.gear}</button>` })}
+  <section class="hero">
+    <p class="lbl">Quilometragem</p>
+    <p class="big">${L.fmtNum(odo, 0)}<small>km</small></p>
+    ${rate ? `<p class="cap">Cerca de ${L.fmtNum(rate * 30, 0)} km por mês</p>` : ''}
+    <div class="hero-actions"><button class="pill" data-act="km">Atualizar</button><button class="pill ghost" data-act="odoList">Leituras</button></div>
   </section>
-  <div class="btn-row">
-    <button class="btn" data-act="fuelForm">Abastecer</button>
-    <button class="btn" data-act="serviceForm">Registrar serviço</button>
+  <div class="quick">
+    <button data-act="fuelForm"><span class="ic orange">${ICONS.fuel}</span>Abastecer</button>
+    <button data-act="serviceForm"><span class="ic blue">${ICONS.history}</span>Registrar serviço</button>
   </div>
   <h2>Atenção</h2>
-  ${pending.length + bills.length ? `<div class="list">${bills.map(billRow).join('')}${pending.map(itemRow).join('')}</div>` : '<div class="card muted">Nada pendente. Está tudo em dia.</div>'}
+  ${pending.length + bills.length ? `<div class="list">${bills.map(billRow).join('')}${pending.map(itemRow).join('')}</div>` : '<div class="list"><div class="empty">Nada pendente. Está tudo em dia.</div></div>'}
   <h2>Próxima revisão</h2>
-  <button class="card block-card" data-act="nextRev" style="width:100%;text-align:left;font:inherit;color:inherit;cursor:pointer">
-    <div class="row-between"><h3>${next.n}ª revisão</h3><span class="muted small">${next.items.length} itens</span></div>
-    <p class="muted small" style="margin-top:4px">Até ${L.fmtDate(next.dueDate)} ou ${L.fmtKm(next.dueKm)}, o que vier primeiro</p>
-  </button>
+  <div class="list"><button class="li" data-act="nextRev">
+    <div><div class="title">${next.n}ª revisão</div><div class="meta">Até ${L.fmtDate(next.dueDate)} ou ${L.fmtKm(next.dueKm)}</div></div>
+    <span class="value">${next.items.length} itens</span>
+  </button></div>
   <h2>${year}</h2>
   <div class="stats">
     <div class="stat"><span>Total gasto</span><strong>${L.fmtBRL(summary.total)}</strong>${summary.planned ? `<span>+ ${L.fmtBRL(summary.planned)} a pagar</span>` : ''}</div>
@@ -123,8 +126,7 @@ function planView() {
     return rows.length ? `<h2>${title}</h2><div class="list">${rows.map(itemRow).join('')}</div>` : '';
   };
   return `
-  <div class="head"><div><h1>Plano</h1><p class="sub">Revisão a cada 12.000 km ou 12 meses, o que vier primeiro.</p></div></div>
-  <button class="btn block" data-act="customForm">Novo lembrete</button>
+  ${head('Plano', { lead: 'Revisão a cada 12.000 km ou 12 meses, o que vier primeiro.', action: addBtn('customForm', 'Novo lembrete') })}
   ${group('Revisão e trocas', (e) => !e.item.owner && !e.item.isCustom)}
   ${group('Você mesmo verifica', (e) => e.item.owner)}
   ${group('Meus lembretes', (e) => e.item.isCustom)}
@@ -141,9 +143,8 @@ function historyView() {
     <div><div class="title">${esc(serviceTitle(s))}</div><div class="meta">${L.fmtDate(s.date)} · ${L.fmtKm(s.km)}${s.shop ? ` · ${esc(s.shop)}` : ''}</div></div>
     <span class="value">${s.cost ? L.fmtBRL(s.cost) : ''}</span></button>`;
   return `
-  <div class="head"><div><h1>Serviços</h1><p class="sub">Histórico de manutenção do carro.</p></div></div>
-  <button class="btn primary block" data-act="serviceForm">Registrar serviço</button>
-  ${washes.length ? `<div class="banner" style="margin-top:12px">${washes.length === 1 ? 'Há 1 lavagem registrada' : `Há ${washes.length} lavagens registradas`} como serviço de manutenção. Em Custos elas ficam numa categoria própria e não entram no gasto com manutenção.
+  ${head('Serviços', { action: addBtn('serviceForm', 'Registrar serviço') })}
+  ${washes.length ? `<div class="banner">${washes.length === 1 ? 'Há 1 lavagem registrada' : `Há ${washes.length} lavagens registradas`} como serviço de manutenção. Em Custos elas ficam numa categoria própria e não entram no gasto com manutenção.
     <button class="btn block" data-act="moveWashes">Mover para Lavagens</button></div>` : ''}
   <h2>Histórico</h2>
   <div class="list">
@@ -173,9 +174,8 @@ function fuelView() {
       <span class="value">${L.fmtBRL(f.total)}</span></button>`;
   };
   return `
-  <div class="head"><div><h1>Consumo</h1><p class="sub">A medição usa dois abastecimentos com tanque cheio.</p></div></div>
-  <button class="btn primary block" data-act="fuelForm">Novo abastecimento</button>
-  <h2>Média por combustível</h2>
+  ${head('Consumo', { lead: 'A medição usa dois abastecimentos com tanque cheio.', action: addBtn('fuelForm', 'Novo abastecimento') })}
+  <h2 style="margin-top:0">Média por combustível</h2>
   <div class="stats">${cards}</div>
   <p class="note">Referência da ficha técnica do Inmetro. Em trajetos muito curtos, é normal ficar abaixo dela.</p>
   ${fuelChart()}
@@ -251,8 +251,8 @@ function moneyView() {
     <div><div class="title">${esc(e.category)}</div><div class="meta">${L.isPlanned(e) ? 'Vence em ' : ''}${L.fmtDate(e.date)}${e.note ? ` · ${esc(e.note)}` : ''}</div></div>
     ${L.isPlanned(e) ? `<span style="text-align:right"><span class="value">${L.fmtBRL(e.value)}</span><br><span class="badge soon">A pagar</span></span>` : `<span class="value">${L.fmtBRL(e.value)}</span>`}</button>`;
   return `
-  <div class="head"><div><h1>Custos</h1><p class="sub">Tudo o que o carro custou no ano.</p></div></div>
-  <div class="seg">${years.map((v) => `<button class="btn" data-act="year" data-year="${v}" aria-pressed="${v === moneyYear}">${v}</button>`).join('')}</div>
+  ${head('Custos', { action: addBtn('expenseForm', 'Nova despesa') })}
+  <div class="chips">${years.map((v) => `<button data-act="year" data-year="${v}" aria-pressed="${v === moneyYear}">${v}</button>`).join('')}</div>
   <div class="stats">
     <div class="stat"><span>Total pago</span><strong>${L.fmtBRL(y.total)}</strong></div>
     <div class="stat"><span>Custo por km</span><strong>${y.costKm == null ? '—' : L.fmtBRL(y.costKm)}</strong></div>
@@ -270,7 +270,6 @@ function moneyView() {
   ${fixedCard()}
   ${washCard()}
   ${estimateCard()}
-  <button class="btn primary block" data-act="expenseForm">Nova despesa</button>
   <h2>Despesas de ${moneyYear}</h2>
   <div class="list">${list.length ? list.map(row).join('') : '<div class="empty">Nenhuma despesa neste ano.</div>'}</div>
   <p class="note">Manutenção e combustível entram no total a partir de Serviços e Consumo. Valores a pagar não entram no total pago nem no custo por km.</p>`;
@@ -314,8 +313,8 @@ function fipeCard() {
   }) : '';
   return `<h2>Valor do carro (Fipe)</h2>
   <div class="card">
-    ${cur ? `<div class="row-between"><strong style="font-size:26px" class="num">${L.fmtBRL(cur.value)}</strong><span class="muted small">${esc(cur.month)}</span></div>` : '<p class="muted">Sem valor consultado ainda.</p>'}
-    ${ch ? `<p class="small" style="margin-top:2px">${ch.diff <= 0 ? '▼' : '▲'} ${L.fmtBRL(Math.abs(ch.diff))} (${L.fmtNum(Math.abs(ch.pct) * 100, 1)}%) em relação ao mês anterior</p>` : ''}
+    ${cur ? `<div class="row-between"><strong style="font-size:30px;letter-spacing:-.02em" class="num round">${L.fmtBRL(cur.value)}</strong><span class="muted small">${esc(cur.month)}</span></div>` : '<p class="muted">Sem valor consultado ainda.</p>'}
+    ${ch ? `<p class="small" style="margin:2px 0 10px;color:var(${ch.diff <= 0 ? '--red' : '--green'})">${ch.diff <= 0 ? '▼' : '▲'} ${L.fmtBRL(Math.abs(ch.diff))} (${L.fmtNum(Math.abs(ch.pct) * 100, 1)}%) em relação ao mês anterior</p>` : ''}
     ${chart}
     ${dep ? `<div class="kv"><span>Depreciação estimada</span><span>${L.fmtBRL(dep.annual)} por ano · ${L.fmtBRL(dep.annual / 12)}/mês</span></div>` : ''}
     ${seg && cur ? `<div class="kv"><span>Seguro de ${moneyYear}</span><span>${L.fmtNum((seg / cur.value) * 100, 1)}% do valor Fipe</span></div>` : ''}
@@ -390,12 +389,13 @@ const VIEWS = { home: homeView, plan: planView, history: historyView, fuel: fuel
 
 /* ---------- Formulários ---------- */
 
-const closeBtn = `<button type="button" class="icon-btn" data-act="closeSheet" aria-label="Fechar">${ICONS.close}</button>`;
+const sheetHead = (title, left, right) => `<header><span class="grab"></span>${left}<h2 id="sheet-title">${esc(title)}</h2>${right}</header>`;
 
 function openPanel(title, body) {
   const d = $('#sheet');
-  d.innerHTML = `<div class="sheet-body"><header><h2 id="sheet-title">${esc(title)}</h2>${closeBtn}</header><div class="scroll">${body}</div></div>`;
+  d.innerHTML = `<div class="sheet-body">${sheetHead(title, '<span></span>', '<button type="button" class="nb strong" data-act="closeSheet">OK</button>')}<div class="scroll">${body}</div></div>`;
   if (!d.open) d.showModal();
+  $('.scroll', d).scrollTop = 0;
 }
 
 /**
@@ -404,10 +404,9 @@ function openPanel(title, body) {
  */
 function openForm(title, fields, { submit = 'Salvar', onSubmit, onDelete, onReady } = {}) {
   const d = $('#sheet');
-  d.innerHTML = `<form novalidate><header><h2 id="sheet-title">${esc(title)}</h2>${closeBtn}</header>
+  d.innerHTML = `<form novalidate>${sheetHead(title, '<button type="button" class="nb" data-act="closeSheet">Cancelar</button>', `<button class="nb strong">${submit.length > 10 ? 'Salvar' : esc(submit)}</button>`)}
     <div class="scroll"><div id="form-err" class="err" hidden></div>${fields}
-    ${onDelete ? '<button type="button" class="btn danger block" id="form-del">Excluir</button>' : ''}</div>
-    <footer><button class="btn primary block">${submit}</button></footer></form>`;
+    ${onDelete ? '<div class="list" style="margin-top:24px"><button type="button" class="li danger" id="form-del">Excluir</button></div>' : ''}</div></form>`;
   const form = $('form', d);
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
@@ -431,6 +430,7 @@ function openForm(title, fields, { submit = 'Salvar', onSubmit, onDelete, onRead
     });
   }
   if (!d.open) d.showModal();
+  $('.scroll', d).scrollTop = 0;
   onReady?.(form);
 }
 
@@ -490,7 +490,7 @@ function fuelForm({ id } = {}) {
       <label class="f">Valor total (R$)<input name="total" inputmode="decimal" value="${f ? L.fmtNum(f.total, 2) : ''}" placeholder="0,00"></label>
     </div>
     <p id="price" class="note" style="margin:-6px 0 12px"></p>
-    <label class="check"><input type="checkbox" name="full" ${f ? (f.full ? 'checked' : '') : 'checked'}><span>Tanque cheio<br><span class="note">Necessário para calcular o consumo.</span></span></label>`, {
+    <div class="card"><label class="check"><input type="checkbox" name="full" ${f ? (f.full ? 'checked' : '') : 'checked'}><span>Tanque cheio<br><span class="note">Necessário para calcular o consumo.</span></span></label></div>`, {
     onReady: (form) => {
       const show = () => {
         const l = L.parseNum(form.liters.value);
@@ -816,7 +816,7 @@ function settingsPanel() {
       <label class="f">Data dessa revisão<input name="revDate" type="date" value="${s.lastRev.date}" max="${L.todayISO()}"></label>
       <label class="f">Km dessa revisão<input name="revKm" inputmode="numeric" value="${s.lastRev.km}"></label>
     </div>
-    <label class="check"><input type="checkbox" name="severe" ${s.severeOil ? 'checked' : ''}><span><strong>Utilização severa</strong><br><span class="note">Prazo do óleo pela metade: 6.000 km ou 6 meses. Trajetos curtos e repetidos, abaixo de 7-8 km (manual, pág. H-2).</span></span></label>
+    <div class="card"><label class="check"><input type="checkbox" name="severe" ${s.severeOil ? 'checked' : ''}><span>Utilização severa<br><span class="note">Prazo do óleo pela metade: 6.000 km ou 6 meses. Trajetos curtos e repetidos, abaixo de 7-8 km (manual, pág. H-2).</span></span></label></div>
     <h2>Tabela Fipe</h2>
     <p class="note" style="margin-bottom:10px">${s.fipe ? `${esc(s.fipe.model)} ${s.fipe.modelYear} · código ${esc(s.fipe.codeFipe)}` : 'Nenhum veículo escolhido.'}</p>
     <button type="button" class="btn block" data-act="fipePicker">${s.fipe ? 'Trocar veículo' : 'Escolher veículo na Fipe'}</button>
